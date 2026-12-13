@@ -49,3 +49,20 @@ class TokenBucketLimiter:
             deficit = cost - bucket.tokens
             retry_after = max(1.0, deficit / refill_per_sec)
             return False, retry_after
+
+    def prune_idle(self, *, max_idle_seconds: float = 3600.0) -> int:
+        """Drop buckets untouched for `max_idle_seconds`, bounding memory under many keys/users.
+
+        After an hour idle, any sane bucket has fully refilled, so a dropped bucket is
+        recreated at capacity on next use — the same state. Returns the count removed.
+
+        ponytail: a very large burst_capacity with a tiny rpm_limit may not have refilled
+        to the brim in an hour, so eviction is then slightly lenient (a fresh full bucket).
+        Acceptable; raise max_idle_seconds if that edge matters for your limits.
+        """
+        cutoff = time.monotonic() - max_idle_seconds
+        with self._lock:
+            stale = [key for key, b in self._buckets.items() if b.last_refill < cutoff]
+            for key in stale:
+                del self._buckets[key]
+        return len(stale)
