@@ -21,7 +21,7 @@ router = APIRouter(prefix="/api/v1/tenants", tags=["Tenancy"])
 
 
 @router.post("", response_model=TenantOut, status_code=status.HTTP_201_CREATED)
-async def create_tenant(
+def create_tenant(
     payload: TenantCreateRequest,
     dao: DaoDep,
     principal: ManagementPrincipalDep,
@@ -45,7 +45,7 @@ async def create_tenant(
 
 
 @router.get("", response_model=list[TenantOut])
-async def list_tenants(dao: DaoDep, principal: ManagementPrincipalDep) -> list[TenantOut]:
+def list_tenants(dao: DaoDep, principal: ManagementPrincipalDep) -> list[TenantOut]:
     """List organizations/tenants."""
     require_management_permission(principal, "tenants.read")
     return [
@@ -59,7 +59,7 @@ async def list_tenants(dao: DaoDep, principal: ManagementPrincipalDep) -> list[T
     response_model=ProjectOut,
     status_code=status.HTTP_201_CREATED,
 )
-async def create_project(
+def create_project(
     tenant_id: str,
     payload: ProjectCreateRequest,
     dao: DaoDep,
@@ -86,7 +86,7 @@ async def create_project(
 
 
 @router.get("/{tenant_id}/projects", response_model=list[ProjectOut])
-async def list_projects(
+def list_projects(
     tenant_id: str,
     dao: DaoDep,
     principal: ManagementPrincipalDep,

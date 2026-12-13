@@ -176,9 +176,10 @@ def test_atomic_micro_usd_reservation_prevents_overspend(
     key_id = resp.json()["id"]
 
     # First reservation holds $0.002 (2000 micro-USD) -> succeeds
-    rec, reserved = gov_service.authorize_request(
-        raw_key=raw_key,
-        model="gpt-4o-mini",
+    rec = gov_service.authenticate_key(raw_key)
+    res_id, reserved, _ = gov_service.authorize_resolved_request(
+        record=rec,
+        resolved_model="gpt-4o-mini",
         user_id="alice",
         reserve_micro_usd=2000,
     )
@@ -186,9 +187,9 @@ def test_atomic_micro_usd_reservation_prevents_overspend(
 
     # Concurrent second reservation while first is in-flight is blocked atomically with 429
     with pytest.raises(Exception) as exc_info:
-        gov_service.authorize_request(
-            raw_key=raw_key,
-            model="gpt-4o-mini",
+        gov_service.authorize_resolved_request(
+            record=gov_service.authenticate_key(raw_key),
+            resolved_model="gpt-4o-mini",
             user_id="bob",
             reserve_micro_usd=2000,
         )
@@ -204,6 +205,7 @@ def test_atomic_micro_usd_reservation_prevents_overspend(
         completion_tokens=5,
         total_tokens=10,
         reserved_micro_usd=reserved,
+        reservation_id=res_id,
     )
     updated = client.get(f"/api/v1/keys/{key_id}").json()
     assert updated["reserved_cost_usd"] == 0.0

@@ -218,7 +218,8 @@ def test_streaming_settles_usage_and_circuit_breaker_opens(
             json={"model": "gpt-4o-mini", "messages": [{"role": "user", "content": "hi"}]},
         )
         assert r.status_code == 503
-    assert cb.get_state("default:gpt-4o-mini") == "OPEN"
+    # Circuit is per provider (here the .env bootstrap provider), not per model
+    assert cb.get_state("default:env:openai") == "OPEN"
     calls_before = adapter.calls
     r_open = client.post(
         "/v1/chat/completions",
@@ -291,14 +292,25 @@ def test_token_budget_reservation_prevents_token_race(tmp_path: Path) -> None:
     assert res1 is not None
     assert tok1 == 60
 
-    # Second concurrent request requesting 50 tokens fails atomically (60 + 50 > 100)
+    # Soft budget: 40 tokens of headroom remain, so a second request is admitted even
+    # though its 50-token estimate overruns; it will finish and settle real usage.
+    res2, _, _ = gov.authorize_resolved_request(
+        record=key_rec,
+        resolved_model="gpt-4o-mini",
+        user_id="bob",
+        input_tokens=30,
+        max_output_tokens=20,
+    )
+    assert res2 is not None
+
+    # Headroom is now fully committed (60 + 50 >= 100): a third request is refused atomically
     with pytest.raises(Exception) as exc_429:
         gov.authorize_resolved_request(
             record=key_rec,
             resolved_model="gpt-4o-mini",
-            user_id="bob",
-            input_tokens=30,
-            max_output_tokens=20,
+            user_id="carol",
+            input_tokens=1,
+            max_output_tokens=1,
         )
     assert "429" in str(exc_429.value)
     db.close()
@@ -397,9 +409,12 @@ def test_per_user_concurrent_token_reservation(tmp_path: Path) -> None:
 
     res1 = dao.reserve_budget(key_rec.id, 0, reserve_tokens=60, user_id="alice")
     assert res1 is not None
-    # Concurrent second request for alice requesting 50 tokens fails (60 + 50 > 100)
+    # Soft budget: alice still has 40 tokens of headroom, so a 50-token request is admitted
     res2 = dao.reserve_budget(key_rec.id, 0, reserve_tokens=50, user_id="alice")
-    assert res2 is None
+    assert res2 is not None
+    # Her headroom is now fully committed (60 + 50 >= 100), so the next one is refused
+    res3 = dao.reserve_budget(key_rec.id, 0, reserve_tokens=1, user_id="alice")
+    assert res3 is None
     # Different user bob has independent 100-token budget
     res_bob = dao.reserve_budget(key_rec.id, 0, reserve_tokens=80, user_id="bob")
     assert res_bob is not None

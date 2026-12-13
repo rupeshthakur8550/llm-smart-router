@@ -9,7 +9,7 @@ router = APIRouter(prefix="/api/v1/providers", tags=["Providers"])
 
 
 @router.get("", response_model=ProviderListResponse)
-async def get_providers(
+def get_providers(
     principal: ManagementPrincipalDep,
     category: str | None = Query(
         default=None,

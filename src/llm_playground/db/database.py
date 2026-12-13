@@ -106,6 +106,7 @@ CREATE TABLE IF NOT EXISTS virtual_keys (
     per_user_rpm_limit INTEGER,
     per_user_token_budget INTEGER,
     prompt_policy TEXT NOT NULL DEFAULT 'raw',
+    usage_reset_at TEXT,
     is_active INTEGER NOT NULL DEFAULT 1,
     expires_at TEXT,
     revoked_at TEXT,
@@ -194,9 +195,17 @@ class Database:
     def _init_schema(self) -> None:
         with self.lock:
             self.conn.executescript(_SCHEMA_SQL)
+            self._migrate()
             self._seed_defaults()
             self._seed_providers(PROVIDER_REGISTRY)
             self.conn.commit()
+
+    def _migrate(self) -> None:
+        """Add columns introduced after a DB file was first created."""
+        # ponytail: hand-rolled ALTERs; move to Alembic with the Postgres migration (P4).
+        columns = {row["name"] for row in self.conn.execute("PRAGMA table_info(virtual_keys)")}
+        if "usage_reset_at" not in columns:
+            self.conn.execute("ALTER TABLE virtual_keys ADD COLUMN usage_reset_at TEXT")
 
     def _seed_defaults(self) -> None:
         now = datetime.now(UTC).isoformat()
