@@ -1,0 +1,38 @@
+services:
+  app:
+    build: .
+    image: llm-playground:latest
+    ports:
+      - "8000:8000"
+    environment:
+      ENVIRONMENT: production
+      REDIS_URL: redis://redis:6379/0
+      # Required in production (startup fails fast without them). Supply via a .env
+      # file next to this compose file; never commit real secrets.
+      REQUIRE_VIRTUAL_KEY: "true"
+      TRUST_USER_ID_HEADER: "false"
+      ALLOW_PRIVATE_BASE_URLS: "false"
+      MANAGEMENT_API_KEY: ${MANAGEMENT_API_KEY:?set MANAGEMENT_API_KEY}
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY:?set ENCRYPTION_KEY}
+      KEY_HASH_PEPPER: ${KEY_HASH_PEPPER:?set KEY_HASH_PEPPER}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_BASE_URL: ${OPENAI_BASE_URL:-}
+    volumes:
+      - app-data:/data
+    depends_on:
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  redis:
+    image: redis:8-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    restart: unless-stopped
+
+volumes:
+  app-data:
