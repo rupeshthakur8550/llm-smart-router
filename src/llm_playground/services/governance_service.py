@@ -38,7 +38,16 @@ from llm_playground.schemas.keys import (
 _MICRO_USD_PER_USD = 1_000_000
 # Conservative fallback rate: 2,000 micro-USD ($0.002) per 1K tokens -> 2 micro-USD per token.
 _MICRO_USD_PER_TOKEN = 2
-_DEFAULT_RESERVE_MICRO_USD = 2_000
+
+
+def _budget_exhausted(kind: str) -> HTTPException:
+    return HTTPException(
+        status_code=429,
+        detail=(
+            f"Virtual key {kind} budget is used up. Your last request was allowed to finish; "
+            "new requests are blocked. Contact your administrator to reset usage."
+        ),
+    )
 
 
 _SECRET_FIELD_TOKENS = frozenset(
@@ -469,20 +478,54 @@ class GovernanceService:
                 ),
             )
 
+        # Soft budgets: a request is admitted while ANY budget remains and always runs to
+        # completion (it may overrun). Only the NEXT request after exhaustion is refused.
         if record.max_tokens_budget is not None and record.tokens_used >= record.max_tokens_budget:
-            raise HTTPException(
-                status_code=429,
-                detail="Virtual key token budget exhausted. Request blocked.",
-            )
-
+            raise _budget_exhausted("token")
+        if (
+            record.max_cost_micro_usd is not None
+            and record.cost_used_micro_usd >= record.max_cost_micro_usd
+        ):
+            raise _budget_exhausted("cost")
         if record.per_user_token_budget is not None:
             user_tokens = self._dao.get_user_tokens_used(record.id, user_id)
             if user_tokens >= record.per_user_token_budget:
-                raise HTTPException(
-                    status_code=429,
-                    detail=f"Per-user token budget exhausted for '{user_id}'.",
-                )
+                raise _budget_exhausted(f"per-user token (user '{user_id}')")
 
+        # Reserve before rate limiting so a budget refusal never burns rate-limit tokens.
+        res_id, res_micro, res_tokens = self._reserve(
+            record=record,
+            resolved_model=resolved_model,
+            user_id=user_id,
+            input_tokens=input_tokens,
+            max_output_tokens=max_output_tokens,
+            reserve_micro_usd=reserve_micro_usd,
+            reserve_tokens=reserve_tokens,
+        )
+        try:
+            self._consume_rate_limits(
+                record=record,
+                user_id=user_id,
+                input_tokens=input_tokens,
+                max_output_tokens=max_output_tokens,
+                bucket_cost=bucket_cost,
+            )
+        except BaseException:
+            self.release_reservation(
+                record.id, res_micro, reserved_tokens=res_tokens, reservation_id=res_id
+            )
+            raise
+        return res_id, res_micro, res_tokens
+
+    def _consume_rate_limits(
+        self,
+        *,
+        record: VirtualKeyRecord,
+        user_id: str,
+        input_tokens: int,
+        max_output_tokens: int | None,
+        bucket_cost: float,
+    ) -> None:
         if record.rpm_limit is not None:
             allowed, retry_after = self._limiter.consume(
                 bucket_key=f"key:{record.id}",
@@ -526,7 +569,22 @@ class GovernanceService:
                     headers={"Retry-After": str(math.ceil(retry_after))},
                 )
 
-        if record.max_cost_micro_usd is None and record.max_tokens_budget is None:
+    def _reserve(
+        self,
+        *,
+        record: VirtualKeyRecord,
+        resolved_model: str,
+        user_id: str,
+        input_tokens: int,
+        max_output_tokens: int | None,
+        reserve_micro_usd: int | None,
+        reserve_tokens: int | None,
+    ) -> tuple[UUID | None, int, int]:
+        if (
+            record.max_cost_micro_usd is None
+            and record.max_tokens_budget is None
+            and record.per_user_token_budget is None
+        ):
             return None, 0, 0
 
         res_micro = 0
@@ -541,7 +599,7 @@ class GovernanceService:
                 )
             )
         res_tokens = 0
-        if record.max_tokens_budget is not None:
+        if record.max_tokens_budget is not None or record.per_user_token_budget is not None:
             res_tokens = (
                 reserve_tokens
                 if reserve_tokens is not None
@@ -556,31 +614,44 @@ class GovernanceService:
             request_id=get_current_request_id(),
         )
         if res_id is None:
+            # Budget has <= 10% left and another request (whoever reserved first) is
+            # still running; it finishes in full and settles before anyone else may start.
             raise HTTPException(
                 status_code=429,
-                detail="Virtual key budget or token limit reached. Request blocked.",
+                detail=(
+                    "Only 10% or less of this key's budget is left, so only one session can "
+                    "run at a time and another request is already in progress. Retry after "
+                    "it finishes; if the budget is then used up, contact your administrator "
+                    "to reset usage."
+                ),
+                headers={"Retry-After": "5"},
             )
         return res_id, res_micro, res_tokens
 
-    def authorize_request(
+    def reset_usage(
         self,
+        key_id: UUID,
         *,
-        raw_key: str,
-        model: str,
-        user_id: str,
-        bucket_cost: float = 1.0,
-        reserve_micro_usd: int = _DEFAULT_RESERVE_MICRO_USD,
-    ) -> tuple[VirtualKeyRecord, int]:
-        """Convenience wrapper combining key authentication and resolved authorization."""
-        record = self.authenticate_key(raw_key)
-        _, reserved, _ = self.authorize_resolved_request(
-            record=record,
-            resolved_model=model,
-            user_id=user_id,
-            bucket_cost=bucket_cost,
-            reserve_micro_usd=reserve_micro_usd,
+        actor_id: str = "local-admin",
+        tenant_id: str | None = None,
+    ) -> VirtualKeyOut:
+        """Admin reset of consumed tokens/cost (key-wide and per-user) after a budget ran out."""
+        before = self._require_key(key_id, tenant_id=tenant_id)
+        if not self._dao.reset_usage(key_id, tenant_id=tenant_id):
+            raise HTTPException(status_code=404, detail="Virtual key not found.")
+        self._audit(
+            tenant_id=before.tenant_id,
+            actor_id=actor_id,
+            action="virtual_key.usage_reset",
+            resource_type="virtual_key",
+            resource_id=str(key_id),
+            before_state={
+                "tokens_used": before.tokens_used,
+                "cost_used_micro_usd": before.cost_used_micro_usd,
+            },
+            after_state={"tokens_used": 0, "cost_used_micro_usd": 0},
         )
-        return record, reserved
+        return _to_key_out(self._require_key(key_id, tenant_id=tenant_id))
 
     def settle_usage(
         self,

@@ -13,6 +13,7 @@ from llm_playground.dao.base import (
     TenantRecord,
     UsageLogRecord,
     VirtualKeyRecord,
+    budget_admits,
 )
 from llm_playground.db.database import Database, provider_uuid
 
@@ -649,8 +650,15 @@ class SqliteDAO:
         user_id: str = "anonymous",
         reservation_id: UUID | None = None,
         request_id: str = "",
-        ttl_seconds: int = 120,
+        ttl_seconds: int = 300,
     ) -> UUID | None:
+        """Atomically reserve budget under the soft-budget rule (see `budget_admits`).
+
+        The estimate may exceed what is left; the request still runs to completion and
+        settles its real usage. In the last 10% only one request may be in flight, so
+        overrun is bounded by a single request. Check and update share one IMMEDIATE
+        transaction under the DB lock, so "first to reserve wins" is race-free.
+        """
         res_id = reservation_id or uuid4()
         req_id = request_id or f"res_{res_id}"
         now = datetime.now(UTC)
@@ -658,54 +666,46 @@ class SqliteDAO:
         with self._db.lock:
             self._db.conn.execute("BEGIN IMMEDIATE")
             try:
-                key_row = self._db.conn.execute(
-                    "SELECT per_user_token_budget FROM virtual_keys WHERE id = ?",
+                key = self._db.conn.execute(
+                    "SELECT * FROM virtual_keys WHERE id = ? AND is_active = 1 "
+                    "AND revoked_at IS NULL",
                     (str(key_id),),
                 ).fetchone()
-                if key_row and key_row["per_user_token_budget"] is not None:
-                    used_row = self._db.conn.execute(
-                        "SELECT COALESCE(SUM(total_tokens), 0) AS t FROM usage_logs "
-                        "WHERE virtual_key_id = ? AND user_id = ?",
-                        (str(key_id), user_id),
-                    ).fetchone()
+                admitted = (
+                    key is not None
+                    and budget_admits(
+                        key["max_cost_micro_usd"],
+                        key["cost_used_micro_usd"],
+                        key["reserved_cost_micro_usd"],
+                    )
+                    and budget_admits(
+                        key["max_tokens_budget"], key["tokens_used"], key["reserved_tokens"]
+                    )
+                )
+                if admitted and key["per_user_token_budget"] is not None:
                     pending_row = self._db.conn.execute(
                         "SELECT COALESCE(SUM(reserved_tokens), 0) AS r FROM usage_reservations "
                         "WHERE virtual_key_id = ? AND user_id = ? AND status = 'PENDING'",
                         (str(key_id), user_id),
                     ).fetchone()
-                    user_total = int(used_row["t"]) + int(pending_row["r"]) + reserve_tokens
-                    if user_total > int(key_row["per_user_token_budget"]):
-                        self._db.conn.rollback()
-                        return None
+                    admitted = budget_admits(
+                        key["per_user_token_budget"],
+                        self._user_tokens_since_reset(key_id, user_id),
+                        int(pending_row["r"]),
+                    )
+                if not admitted:
+                    self._db.conn.rollback()
+                    return None
 
-                cursor = self._db.conn.execute(
+                self._db.conn.execute(
                     """
                     UPDATE virtual_keys
                     SET reserved_cost_micro_usd = reserved_cost_micro_usd + ?,
                         reserved_tokens = reserved_tokens + ?
                     WHERE id = ?
-                      AND is_active = 1
-                      AND revoked_at IS NULL
-                      AND (
-                          max_cost_micro_usd IS NULL
-                          OR cost_used_micro_usd + reserved_cost_micro_usd + ? <= max_cost_micro_usd
-                      )
-                      AND (
-                          max_tokens_budget IS NULL
-                          OR tokens_used + reserved_tokens + ? <= max_tokens_budget
-                      )
                     """,
-                    (
-                        amount_micro_usd,
-                        reserve_tokens,
-                        str(key_id),
-                        amount_micro_usd,
-                        reserve_tokens,
-                    ),
+                    (amount_micro_usd, reserve_tokens, str(key_id)),
                 )
-                if cursor.rowcount == 0:
-                    self._db.conn.rollback()
-                    return None
                 self._db.conn.execute(
                     """
                     INSERT INTO usage_reservations (
@@ -767,6 +767,7 @@ class SqliteDAO:
                         log.created_at.isoformat(),
                     ),
                 )
+                give_back = self._claim_reservation(reservation_id, "SETTLED")
                 self._db.conn.execute(
                     """
                     UPDATE virtual_keys SET
@@ -778,19 +779,14 @@ class SqliteDAO:
                     WHERE id = ?
                     """,
                     (
-                        log.reserved_cost_micro_usd,
-                        log.reserved_tokens,
+                        log.reserved_cost_micro_usd if give_back else 0,
+                        log.reserved_tokens if give_back else 0,
                         log.total_tokens,
                         log.actual_cost_micro_usd,
                         log.created_at.isoformat(),
                         str(log.virtual_key_id),
                     ),
                 )
-                if reservation_id is not None:
-                    self._db.conn.execute(
-                        "UPDATE usage_reservations SET status = 'SETTLED' WHERE id = ?",
-                        (str(reservation_id),),
-                    )
                 self._db.conn.commit()
             except Exception:
                 self._db.conn.rollback()
@@ -805,21 +801,58 @@ class SqliteDAO:
         reservation_id: UUID | None = None,
     ) -> None:
         with self._db.lock:
-            self._db.conn.execute(
-                """
-                UPDATE virtual_keys
-                SET reserved_cost_micro_usd = MAX(0, reserved_cost_micro_usd - ?),
-                    reserved_tokens = MAX(0, reserved_tokens - ?)
-                WHERE id = ?
-                """,
-                (amount_micro_usd, reserve_tokens, str(key_id)),
-            )
-            if reservation_id is not None:
+            if self._claim_reservation(reservation_id, "RELEASED"):
                 self._db.conn.execute(
-                    "UPDATE usage_reservations SET status = 'RELEASED' WHERE id = ?",
-                    (str(reservation_id),),
+                    """
+                    UPDATE virtual_keys
+                    SET reserved_cost_micro_usd = MAX(0, reserved_cost_micro_usd - ?),
+                        reserved_tokens = MAX(0, reserved_tokens - ?)
+                    WHERE id = ?
+                    """,
+                    (amount_micro_usd, reserve_tokens, str(key_id)),
                 )
             self._db.conn.commit()
+
+    def _claim_reservation(self, reservation_id: UUID | None, new_status: str) -> bool:
+        """Move a PENDING reservation to new_status; False if already settled/expired/released.
+
+        Prevents returning the same reserved amount twice (e.g. sweeper expired it first).
+        Callers hold the DB lock. Untracked (None) reservations are always claimable.
+        """
+        if reservation_id is None:
+            return True
+        cursor = self._db.conn.execute(
+            "UPDATE usage_reservations SET status = ? WHERE id = ? AND status = 'PENDING'",
+            (new_status, str(reservation_id)),
+        )
+        return cursor.rowcount > 0
+
+    def reset_usage(self, key_id: UUID, *, tenant_id: str | None = None) -> bool:
+        now = datetime.now(UTC).isoformat()
+        tenant_clause, params = (
+            ("", ()) if tenant_id is None else (" AND tenant_id = ?", (tenant_id,))
+        )
+        with self._db.lock:
+            cursor = self._db.conn.execute(
+                "UPDATE virtual_keys SET tokens_used = 0, cost_used_micro_usd = 0, "
+                "usage_reset_at = ?, updated_at = ? WHERE id = ?" + tenant_clause,
+                (now, now, str(key_id), *params),
+            )
+            self._db.conn.commit()
+            return cursor.rowcount > 0
+
+    def _user_tokens_since_reset(self, key_id: UUID, user_id: str) -> int:
+        row = self._db.conn.execute(
+            """
+            SELECT COALESCE(SUM(total_tokens), 0) AS total FROM usage_logs
+            WHERE virtual_key_id = ? AND user_id = ?
+              AND created_at > COALESCE(
+                  (SELECT usage_reset_at FROM virtual_keys WHERE id = ?), ''
+              )
+            """,
+            (str(key_id), user_id, str(key_id)),
+        ).fetchone()
+        return int(row["total"]) if row else 0
 
     def expire_stale_reservations(self) -> int:
         now_iso = datetime.now(UTC).isoformat()
@@ -849,17 +882,27 @@ class SqliteDAO:
             self._db.conn.commit()
             return len(rows)
 
+    def prune_terminal_reservations(self, *, older_than_seconds: int = 86400) -> int:
+        """Delete settled/released/expired reservation rows to bound table growth.
+
+        Only terminal rows are removed; PENDING reservations (budget still held) are kept.
+        The ledger (usage_logs) and audit trail are untouched — those are retained records.
+        """
+        cutoff = (datetime.now(UTC) - timedelta(seconds=older_than_seconds)).isoformat()
+        with self._db.lock:
+            cursor = self._db.conn.execute(
+                """
+                DELETE FROM usage_reservations
+                WHERE status IN ('SETTLED', 'RELEASED', 'EXPIRED') AND created_at <= ?
+                """,
+                (cutoff,),
+            )
+            self._db.conn.commit()
+            return cursor.rowcount
+
     def get_user_tokens_used(self, key_id: UUID, user_id: str) -> int:
         with self._db.lock:
-            row = self._db.conn.execute(
-                """
-                SELECT COALESCE(SUM(total_tokens), 0) AS total
-                FROM usage_logs
-                WHERE virtual_key_id = ? AND user_id = ?
-                """,
-                (str(key_id), user_id),
-            ).fetchone()
-            return int(row["total"]) if row else 0
+            return self._user_tokens_since_reset(key_id, user_id)
 
     def list_usage_logs(self, key_id: UUID) -> list[UsageLogRecord]:
         with self._db.lock:

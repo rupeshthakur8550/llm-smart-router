@@ -44,7 +44,7 @@ async def create_connection(
 
 
 @router.get("", response_model=list[ConnectionOut])
-async def list_connections(
+def list_connections(
     service: ConnectionServiceDep,
     principal: ManagementPrincipalDep,
 ) -> list[ConnectionOut]:
@@ -54,7 +54,7 @@ async def list_connections(
 
 
 @router.get("/{connection_id}", response_model=ConnectionOut)
-async def get_connection(
+def get_connection(
     connection_id: UUID,
     service: ConnectionServiceDep,
     principal: ManagementPrincipalDep,
@@ -65,7 +65,7 @@ async def get_connection(
 
 
 @router.patch("/{connection_id}", response_model=ConnectionOut)
-async def update_connection(
+def update_connection(
     connection_id: UUID,
     payload: ConnectionUpdateRequest,
     service: ConnectionServiceDep,
@@ -77,7 +77,7 @@ async def update_connection(
 
 
 @router.delete("/{connection_id}", status_code=status.HTTP_204_NO_CONTENT)
-async def delete_connection(
+def delete_connection(
     connection_id: UUID,
     service: ConnectionServiceDep,
     principal: ManagementPrincipalDep,
@@ -99,7 +99,7 @@ async def sync_connection_models(
 
 
 @router.get("/{connection_id}/models", response_model=list[ModelOut])
-async def list_connection_models(
+def list_connection_models(
     connection_id: UUID,
     service: ConnectionServiceDep,
     principal: ManagementPrincipalDep,

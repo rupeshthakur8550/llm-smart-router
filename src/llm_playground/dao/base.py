@@ -6,6 +6,25 @@ from uuid import UUID, uuid4
 
 from llm_playground.api.base import DiscoveredModel
 
+# ponytail: fixed 10% low-balance zone; make it a per-key column if tenants need to tune it.
+LOW_BALANCE_FRACTION = 0.10
+
+
+def budget_admits(budget: int | None, used: int, reserved: int) -> bool:
+    """Soft-budget admission rule shared by every DAO.
+
+    - No headroom left (used + in-flight >= budget): refuse.
+    - Low-balance zone (headroom <= 10% of budget): only ONE request may be in flight.
+      Whoever reserves first runs to completion; others are refused until it settles.
+    - Otherwise admit, even if this request's estimate overruns what is left.
+    """
+    if budget is None:
+        return True
+    headroom = budget - used - reserved
+    if headroom <= 0:
+        return False
+    return reserved == 0 or headroom > budget * LOW_BALANCE_FRACTION
+
 
 @dataclass(slots=True)
 class TenantRecord:
@@ -219,7 +238,7 @@ class ConnectionDAO(Protocol):
         user_id: str = "anonymous",
         reservation_id: UUID | None = None,
         request_id: str = "",
-        ttl_seconds: int = 120,
+        ttl_seconds: int = 300,
     ) -> UUID | None: ...
     def settle_usage(
         self,
@@ -236,6 +255,8 @@ class ConnectionDAO(Protocol):
         reservation_id: UUID | None = None,
     ) -> None: ...
     def expire_stale_reservations(self) -> int: ...
+    def prune_terminal_reservations(self, *, older_than_seconds: int = 86400) -> int: ...
+    def reset_usage(self, key_id: UUID, *, tenant_id: str | None = None) -> bool: ...
     def get_user_tokens_used(self, key_id: UUID, user_id: str) -> int: ...
     def list_usage_logs(self, key_id: UUID) -> list[UsageLogRecord]: ...
 
@@ -276,6 +297,7 @@ class InMemoryDAO:
     usage_logs: list[UsageLogRecord] = field(default_factory=list)
     revocation_requests: dict[UUID, RevocationRequestRecord] = field(default_factory=dict)
     audit_events: list[AuditEventRecord] = field(default_factory=list)
+    usage_reset_at: dict[UUID, datetime] = field(default_factory=dict)
     _lock: threading.Lock = field(default_factory=threading.Lock)
 
     def __post_init__(self) -> None:
@@ -485,22 +507,15 @@ class InMemoryDAO:
         user_id: str = "anonymous",
         reservation_id: UUID | None = None,
         request_id: str = "",
-        ttl_seconds: int = 120,
+        ttl_seconds: int = 300,
     ) -> UUID | None:
         with self._lock:
             key = self.virtual_keys.get(key_id)
             if key is None or not key.is_active or key.revoked_at is not None:
                 return None
-            if (
-                key.max_cost_micro_usd is not None
-                and key.cost_used_micro_usd + key.reserved_cost_micro_usd + amount_micro_usd
-                > key.max_cost_micro_usd
-            ):
-                return None
-            if (
-                key.max_tokens_budget is not None
-                and key.tokens_used + key.reserved_tokens + reserve_tokens > key.max_tokens_budget
-            ):
+            if not budget_admits(
+                key.max_cost_micro_usd, key.cost_used_micro_usd, key.reserved_cost_micro_usd
+            ) or not budget_admits(key.max_tokens_budget, key.tokens_used, key.reserved_tokens):
                 return None
             key.reserved_cost_micro_usd += amount_micro_usd
             key.reserved_tokens += reserve_tokens
@@ -541,11 +556,27 @@ class InMemoryDAO:
     def expire_stale_reservations(self) -> int:
         return 0
 
+    def prune_terminal_reservations(self, *, older_than_seconds: int = 86400) -> int:
+        return 0
+
+    def reset_usage(self, key_id: UUID, *, tenant_id: str | None = None) -> bool:
+        with self._lock:
+            key = self.virtual_keys.get(key_id)
+            if key is None or (tenant_id is not None and key.tenant_id != tenant_id):
+                return False
+            key.tokens_used = 0
+            key.cost_used_micro_usd = 0
+            self.usage_reset_at[key_id] = datetime.now(UTC)
+            return True
+
     def get_user_tokens_used(self, key_id: UUID, user_id: str) -> int:
+        since = self.usage_reset_at.get(key_id)
         return sum(
             log.total_tokens
             for log in self.usage_logs
-            if log.virtual_key_id == key_id and log.user_id == user_id
+            if log.virtual_key_id == key_id
+            and log.user_id == user_id
+            and (since is None or log.created_at > since)
         )
 
     def list_usage_logs(self, key_id: UUID) -> list[UsageLogRecord]:

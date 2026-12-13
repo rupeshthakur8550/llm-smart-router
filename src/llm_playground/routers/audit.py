@@ -8,7 +8,7 @@ router = APIRouter(prefix="/api/v1/audit-events", tags=["Audit"])
 
 
 @router.get("", response_model=list[AuditEventOut])
-async def list_audit_events(
+def list_audit_events(
     dao: DaoDep,
     principal: ManagementPrincipalDep,
     tenant_id: str | None = Query(default=None),

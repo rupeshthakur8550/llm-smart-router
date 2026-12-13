@@ -24,7 +24,7 @@ router = APIRouter(prefix="/api/v1/keys", tags=["Virtual Keys & Governance"])
 
 
 @router.post("", response_model=VirtualKeyCreateResponse, status_code=status.HTTP_201_CREATED)
-async def create_virtual_key(
+def create_virtual_key(
     payload: VirtualKeyCreateRequest,
     service: GovernanceServiceDep,
     principal: ManagementPrincipalDep,
@@ -36,7 +36,7 @@ async def create_virtual_key(
 
 
 @router.get("", response_model=list[VirtualKeyOut])
-async def list_virtual_keys(
+def list_virtual_keys(
     service: GovernanceServiceDep,
     principal: ManagementPrincipalDep,
 ) -> list[VirtualKeyOut]:
@@ -46,7 +46,7 @@ async def list_virtual_keys(
 
 
 @router.get("/revoke-requests", response_model=list[RevocationRequestOut])
-async def list_revocation_requests(
+def list_revocation_requests(
     service: GovernanceServiceDep,
     principal: ManagementPrincipalDep,
     request_status: str | None = Query(
@@ -63,7 +63,7 @@ async def list_revocation_requests(
 
 
 @router.post("/revoke-requests/{request_id}/review", response_model=RevocationRequestOut)
-async def review_revocation_request(
+def review_revocation_request(
     request_id: UUID,
     payload: RevocationReviewRequest,
     service: GovernanceServiceDep,
@@ -77,7 +77,7 @@ async def review_revocation_request(
 
 
 @router.get("/{key_id}", response_model=VirtualKeyOut)
-async def get_virtual_key(
+def get_virtual_key(
     key_id: UUID,
     service: GovernanceServiceDep,
     principal: ManagementPrincipalDep,
@@ -88,7 +88,7 @@ async def get_virtual_key(
 
 
 @router.get("/{key_id}/usage", response_model=UsageSummaryResponse)
-async def get_virtual_key_usage(
+def get_virtual_key_usage(
     key_id: UUID,
     service: GovernanceServiceDep,
     principal: ManagementPrincipalDep,
@@ -99,7 +99,7 @@ async def get_virtual_key_usage(
 
 
 @router.post("/{key_id}/rotate", response_model=VirtualKeyRotateResponse)
-async def rotate_virtual_key(
+def rotate_virtual_key(
     key_id: UUID,
     service: GovernanceServiceDep,
     principal: ManagementPrincipalDep,
@@ -117,7 +117,7 @@ async def rotate_virtual_key(
 
 
 @router.post("/{key_id}/revoke", response_model=VirtualKeyOut)
-async def revoke_virtual_key_immediately(
+def revoke_virtual_key_immediately(
     key_id: UUID,
     service: GovernanceServiceDep,
     principal: ManagementPrincipalDep,
@@ -129,12 +129,25 @@ async def revoke_virtual_key_immediately(
     )
 
 
+@router.post("/{key_id}/reset-usage", response_model=VirtualKeyOut)
+def reset_virtual_key_usage(
+    key_id: UUID,
+    service: GovernanceServiceDep,
+    principal: ManagementPrincipalDep,
+) -> VirtualKeyOut:
+    """Admin reset of consumed tokens/cost after a key's budget ran out."""
+    require_management_permission(principal, "keys.write")
+    return service.reset_usage(
+        key_id, actor_id=principal.user_id, tenant_id=tenant_scope(principal)
+    )
+
+
 @router.post(
     "/{key_id}/revoke-requests",
     response_model=RevocationRequestOut,
     status_code=status.HTTP_201_CREATED,
 )
-async def submit_revocation_request(
+def submit_revocation_request(
     key_id: UUID,
     payload: RevocationRequestCreate,
     service: GovernanceServiceDep,

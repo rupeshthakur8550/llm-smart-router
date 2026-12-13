@@ -8,7 +8,7 @@ router = APIRouter(prefix="/api/v1/models", tags=["Models"])
 
 
 @router.get("", response_model=list[ModelOut])
-async def list_all_models(
+def list_all_models(
     service: ConnectionServiceDep,
     principal: ManagementPrincipalDep,
 ) -> list[ModelOut]:
@@ -18,7 +18,7 @@ async def list_all_models(
 
 
 @router.get("/summary", response_model=ModelsSummaryResponse)
-async def get_models_summary(
+def get_models_summary(
     service: ConnectionServiceDep,
     principal: ManagementPrincipalDep,
 ) -> ModelsSummaryResponse:
