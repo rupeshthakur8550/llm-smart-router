@@ -1,0 +1,280 @@
+[
+  {
+    "provider_code": "openai",
+    "name": "OpenAI",
+    "category": "cloud",
+    "adapter_type": "openai_compatible",
+    "default_base_url": "https://api.openai.com/v1",
+    "auth_type": "bearer",
+    "discovery_strategy": "automatic"
+  },
+  {
+    "provider_code": "gemini",
+    "name": "Google Gemini",
+    "category": "cloud",
+    "adapter_type": "gemini",
+    "default_base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+    "auth_type": "bearer",
+    "discovery_strategy": "automatic"
+  },
+  {
+    "provider_code": "anthropic",
+    "name": "Anthropic Claude",
+    "category": "cloud",
+    "adapter_type": "anthropic",
+    "default_base_url": "https://api.anthropic.com/v1",
+    "auth_type": "x-api-key",
+    "discovery_strategy": "native"
+  },
+  {
+    "provider_code": "deepseek",
+    "name": "DeepSeek",
+    "category": "cloud",
+    "adapter_type": "openai_compatible",
+    "default_base_url": "https://api.deepseek.com/v1",
+    "auth_type": "bearer",
+    "discovery_strategy": "automatic"
+  },
+  {
+    "provider_code": "xai",
+    "name": "xAI (Grok)",
+    "category": "cloud",
+    "adapter_type": "openai_compatible",
+    "default_base_url": "https://api.x.ai/v1",
+    "auth_type": "bearer",
+    "discovery_strategy": "automatic"
+  },
+  {
+    "provider_code": "mistral",
+    "name": "Mistral AI",
+    "category": "cloud",
+    "adapter_type": "openai_compatible",
+    "default_base_url": "https://api.mistral.ai/v1",
+    "auth_type": "bearer",
+    "discovery_strategy": "automatic"
+  },
+  {
+    "provider_code": "groq",
+    "name": "Groq",
+    "category": "cloud",
+    "adapter_type": "openai_compatible",
+    "default_base_url": "https://api.groq.com/openai/v1",
+    "auth_type": "bearer",
+    "discovery_strategy": "automatic"
+  },
+  {
+    "provider_code": "openrouter",
+    "name": "OpenRouter",
+    "category": "cloud",
+    "adapter_type": "openai_compatible",
+    "default_base_url": "https://openrouter.ai/api/v1",
+    "auth_type": "bearer",
+    "discovery_strategy": "automatic"
+  },
+  {
+    "provider_code": "together",
+    "name": "Together AI",
+    "category": "cloud",
+    "adapter_type": "openai_compatible",
+    "default_base_url": "https://api.together.ai/v1",
+    "auth_type": "bearer",
+    "discovery_strategy": "automatic"
+  },
+  {
+    "provider_code": "fireworks",
+    "name": "Fireworks AI",
+    "category": "cloud",
+    "adapter_type": "openai_compatible",
+    "default_base_url": "https://api.fireworks.ai/inference/v1",
+    "auth_type": "bearer",
+    "discovery_strategy": "automatic"
+  },
+  {
+    "provider_code": "cerebras",
+    "name": "Cerebras",
+    "category": "cloud",
+    "adapter_type": "openai_compatible",
+    "default_base_url": "https://api.cerebras.ai/v1",
+    "auth_type": "bearer",
+    "discovery_strategy": "automatic"
+  },
+  {
+    "provider_code": "nvidia_nim",
+    "name": "NVIDIA NIM",
+    "category": "cloud",
+    "adapter_type": "openai_compatible",
+    "default_base_url": "https://integrate.api.nvidia.com/v1",
+    "auth_type": "bearer",
+    "discovery_strategy": "automatic"
+  },
+  {
+    "provider_code": "huggingface",
+    "name": "Hugging Face",
+    "category": "cloud",
+    "adapter_type": "openai_compatible",
+    "default_base_url": "https://router.huggingface.co/v1",
+    "auth_type": "bearer",
+    "discovery_strategy": "provider_specific"
+  },
+  {
+    "provider_code": "cohere",
+    "name": "Cohere",
+    "category": "cloud",
+    "adapter_type": "openai_compatible",
+    "default_base_url": "https://api.cohere.com/compatibility/v1",
+    "auth_type": "bearer",
+    "discovery_strategy": "native"
+  },
+  {
+    "provider_code": "alibaba_qwen",
+    "name": "Alibaba Qwen",
+    "category": "cloud",
+    "adapter_type": "openai_compatible",
+    "default_base_url": "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+    "auth_type": "bearer",
+    "discovery_strategy": "provider_specific"
+  },
+  {
+    "provider_code": "moonshot",
+    "name": "Moonshot AI (Kimi)",
+    "category": "cloud",
+    "adapter_type": "openai_compatible",
+    "default_base_url": "https://api.moonshot.ai/v1",
+    "auth_type": "bearer",
+    "discovery_strategy": "automatic"
+  },
+  {
+    "provider_code": "zai",
+    "name": "Z.ai (GLM)",
+    "category": "cloud",
+    "adapter_type": "openai_compatible",
+    "default_base_url": "https://api.z.ai/api/paas/v4",
+    "auth_type": "bearer",
+    "discovery_strategy": "provider_specific"
+  },
+  {
+    "provider_code": "deepinfra",
+    "name": "DeepInfra",
+    "category": "cloud",
+    "adapter_type": "openai_compatible",
+    "default_base_url": "https://api.deepinfra.com/v1/openai",
+    "auth_type": "bearer",
+    "discovery_strategy": "provider_specific"
+  },
+  {
+    "provider_code": "perplexity",
+    "name": "Perplexity",
+    "category": "cloud",
+    "adapter_type": "openai_compatible",
+    "default_base_url": "https://api.perplexity.ai",
+    "auth_type": "bearer",
+    "discovery_strategy": "manual",
+    "default_models": ["sonar", "sonar-pro", "sonar-reasoning-pro"]
+  },
+  {
+    "provider_code": "minimax",
+    "name": "MiniMax",
+    "category": "cloud",
+    "adapter_type": "openai_compatible",
+    "default_base_url": "https://api.minimax.io/v1",
+    "auth_type": "bearer",
+    "discovery_strategy": "manual",
+    "default_models": ["MiniMax-Text-01", "MiniMax-M1"]
+  },
+  {
+    "provider_code": "azure_openai",
+    "name": "Azure OpenAI",
+    "category": "enterprise",
+    "adapter_type": "azure",
+    "default_base_url": null,
+    "auth_type": "api-key",
+    "discovery_strategy": "provider_specific",
+    "config_schema": {
+      "required": ["resource_url", "deployment_name"],
+      "optional": ["api_version"]
+    }
+  },
+  {
+    "provider_code": "aws_bedrock",
+    "name": "AWS Bedrock",
+    "category": "enterprise",
+    "adapter_type": "bedrock",
+    "default_base_url": null,
+    "auth_type": "aws_sigv4",
+    "discovery_strategy": "provider_specific",
+    "config_schema": {
+      "required": ["region"],
+      "optional": ["aws_access_key_id", "aws_secret_access_key"]
+    }
+  },
+  {
+    "provider_code": "google_vertex",
+    "name": "Google Vertex AI",
+    "category": "enterprise",
+    "adapter_type": "vertex",
+    "default_base_url": null,
+    "auth_type": "gcp_oauth",
+    "discovery_strategy": "provider_specific",
+    "config_schema": {
+      "required": ["project_id", "region"],
+      "optional": ["credentials_json"]
+    }
+  },
+  {
+    "provider_code": "ollama",
+    "name": "Ollama",
+    "category": "self_hosted",
+    "adapter_type": "openai_compatible",
+    "default_base_url": "http://localhost:11434/v1",
+    "auth_type": "none",
+    "discovery_strategy": "automatic"
+  },
+  {
+    "provider_code": "vllm",
+    "name": "vLLM",
+    "category": "self_hosted",
+    "adapter_type": "openai_compatible",
+    "default_base_url": "http://localhost:8000/v1",
+    "auth_type": "bearer",
+    "discovery_strategy": "automatic"
+  },
+  {
+    "provider_code": "lm_studio",
+    "name": "LM Studio",
+    "category": "self_hosted",
+    "adapter_type": "openai_compatible",
+    "default_base_url": "http://localhost:1234/v1",
+    "auth_type": "none",
+    "discovery_strategy": "automatic"
+  },
+  {
+    "provider_code": "sglang",
+    "name": "SGLang",
+    "category": "self_hosted",
+    "adapter_type": "openai_compatible",
+    "default_base_url": "http://localhost:30000/v1",
+    "auth_type": "bearer",
+    "discovery_strategy": "automatic"
+  },
+  {
+    "provider_code": "litellm_gateway",
+    "name": "LiteLLM Gateway",
+    "category": "self_hosted",
+    "adapter_type": "openai_compatible",
+    "default_base_url": "http://localhost:4000",
+    "auth_type": "bearer",
+    "discovery_strategy": "automatic"
+  },
+  {
+    "provider_code": "custom_openai",
+    "name": "Custom OpenAI Compatible",
+    "category": "self_hosted",
+    "adapter_type": "openai_compatible",
+    "default_base_url": null,
+    "auth_type": "bearer",
+    "discovery_strategy": "automatic",
+    "config_schema": {
+      "required": ["base_url"]
+    }
+  }
+]
