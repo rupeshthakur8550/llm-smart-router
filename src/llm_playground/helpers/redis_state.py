@@ -1,3 +1,4 @@
+import asyncio
 import time
 import uuid
 from collections.abc import AsyncIterator
@@ -139,7 +140,12 @@ class RedisConcurrencyLimiter:
         scope_key = f"{self._prefix}key:{key}"
         now_ms = int(time.time() * 1000)
 
-        res = self._acquire_script(
+        # Dispatch the blocking Redis round-trips off the event loop so one request's
+        # permit I/O does not stall every other coroutine in this worker.
+        # ponytail: sync client on a threadpool (ceiling: its thread count). Swap to
+        # redis.asyncio if the threadpool itself becomes the bottleneck.
+        res = await asyncio.to_thread(
+            self._acquire_script,
             keys=[global_key, scope_key],
             args=[self._global_limit, key_limit or 0, permit_id, now_ms, self._lease_ms],
         )
@@ -155,7 +161,9 @@ class RedisConcurrencyLimiter:
         try:
             yield
         finally:
-            self._release_script(keys=[global_key, scope_key], args=[permit_id])
+            await asyncio.to_thread(
+                self._release_script, keys=[global_key, scope_key], args=[permit_id]
+            )
 
 
 class RedisCircuitBreaker:

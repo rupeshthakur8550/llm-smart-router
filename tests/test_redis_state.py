@@ -1,4 +1,5 @@
 import asyncio
+import time
 from collections.abc import Callable
 
 import pytest
@@ -158,3 +159,37 @@ def test_redis_concurrency_permits_enforce_limits_and_release() -> None:
         assert len(fake.active_permits) == 0
 
     asyncio.run(_run())
+
+
+def test_concurrency_acquire_does_not_block_event_loop() -> None:
+    """A slow Redis acquire runs off-loop, so other coroutines keep making progress."""
+
+    class _SlowRedis(_FakeRedis):
+        def register_script(self, script: str):  # type: ignore[no-untyped-def]
+            inner = super().register_script(script)
+            slow = "ZADD" in script  # slow only the acquire round-trip, not release
+
+            def _maybe_slow(keys: list[str], args: list[object]) -> object:
+                if slow:
+                    time.sleep(0.2)  # simulate a slow blocking Redis round-trip
+                return inner(keys, args)
+
+            return _FakeScript(_maybe_slow)
+
+    limiter = RedisConcurrencyLimiter(_SlowRedis(), global_limit=10)  # type: ignore[arg-type]
+
+    async def _run() -> float:
+        async def _work() -> None:
+            await asyncio.sleep(0.2)  # concurrent workload, same duration as the slow acquire
+
+        async def _guarded() -> None:
+            async with limiter.acquire(key="k"):
+                pass
+
+        started = time.monotonic()
+        await asyncio.gather(_guarded(), _work())
+        return time.monotonic() - started
+
+    # Concurrent (off-loop acquire): ~0.2s. If acquire blocked the loop, the 0.2s acquire
+    # and the 0.2s workload would serialize to ~0.4s.
+    assert asyncio.run(_run()) < 0.32
