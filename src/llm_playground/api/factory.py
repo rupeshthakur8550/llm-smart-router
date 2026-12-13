@@ -11,8 +11,13 @@ def create_provider_adapter(
     api_key: str | None,
     base_url: str | None,
     timeout: float = 15.0,
+    allow_private_base_urls: bool = True,
 ) -> BaseLLMProvider:
-    """Instantiate the appropriate BaseLLMProvider adapter for a ProviderSpec."""
+    """Instantiate the appropriate BaseLLMProvider adapter for a ProviderSpec.
+
+    allow_private_base_urls=False (production) makes the adapter pin outbound calls to a
+    vetted public IP and disable redirects (SSRF hardening).
+    """
     resolved_url = base_url or spec.default_base_url
 
     if spec.adapter_type == "anthropic":
@@ -22,12 +27,23 @@ def create_provider_adapter(
                 status_code=400,
                 code="MISSING_CREDENTIALS",
             )
-        return AnthropicAdapter(api_key=api_key, base_url=resolved_url, timeout=timeout)
+        return AnthropicAdapter(
+            api_key=api_key,
+            base_url=resolved_url,
+            timeout=timeout,
+            allow_private=allow_private_base_urls,
+        )
 
     if spec.adapter_type == "gemini":
         if not resolved_url:
             raise ProviderError("Base URL is required.", status_code=400, code="MISSING_BASE_URL")
-        return GeminiAdapter(spec=spec, api_key=api_key, base_url=resolved_url, timeout=timeout)
+        return GeminiAdapter(
+            spec=spec,
+            api_key=api_key,
+            base_url=resolved_url,
+            timeout=timeout,
+            allow_private=allow_private_base_urls,
+        )
 
     if spec.adapter_type == "openai_compatible":
         if not resolved_url:
@@ -41,6 +57,7 @@ def create_provider_adapter(
             api_key=api_key,
             base_url=resolved_url,
             timeout=timeout,
+            allow_private=allow_private_base_urls,
         )
 
     raise ProviderError(

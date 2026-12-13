@@ -12,6 +12,7 @@ from llm_playground.dao.base import ConnectionDAO, ConnectionRecord, ModelRecord
 from llm_playground.helpers.security import (
     CredentialCipher,
     SecurityError,
+    assert_public_egress,
     mask_api_key,
     validate_base_url,
 )
@@ -111,12 +112,21 @@ class ConnectionService:
                 api_key=api_key,
                 base_url=base_url,
                 timeout=self._settings.request_timeout_seconds,
+                allow_private_base_urls=self._settings.allow_private_base_urls,
             )
         except ProviderError as exc:
             raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
 
     def get_adapter_for_record(self, record: ConnectionRecord) -> BaseLLMProvider:
         spec = self._require_provider(record.provider_code)
+        try:
+            assert_public_egress(
+                record.base_url, allow_private=self._settings.allow_private_base_urls
+            )
+        except SecurityError as exc:
+            raise HTTPException(
+                status_code=502, detail="Provider endpoint is not permitted."
+            ) from exc
         plaintext_key = (
             self._cipher.decrypt(record.encrypted_api_key) if record.encrypted_api_key else None
         )

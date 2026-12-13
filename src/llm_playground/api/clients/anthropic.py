@@ -9,6 +9,8 @@ from llm_playground.api.base import (
     DiscoveredModel,
     ProviderError,
 )
+from llm_playground.helpers.egress import build_pinned_http_client
+from llm_playground.helpers.security import SecurityError
 
 
 def _map_anthropic_error(exc: anthropic.APIError) -> ProviderError:
@@ -43,10 +45,12 @@ class AnthropicAdapter(BaseLLMProvider):
         api_key: str,
         base_url: str | None = None,
         timeout: float = 15.0,
+        allow_private: bool = True,
     ) -> None:
         self._api_key = api_key
         self._base_url = base_url
         self._timeout = timeout
+        self._allow_private = allow_private
 
     def _client(self) -> anthropic.AsyncAnthropic:
         kwargs: dict[str, object] = {
@@ -56,6 +60,14 @@ class AnthropicAdapter(BaseLLMProvider):
         }
         if self._base_url:
             kwargs["base_url"] = self._base_url.removesuffix("/v1")
+        try:
+            http_client = build_pinned_http_client(
+                self._base_url, timeout=self._timeout, allow_private=self._allow_private
+            )
+        except SecurityError as exc:
+            raise ProviderError(str(exc), status_code=502, code="UPSTREAM_UNAVAILABLE") from exc
+        if http_client is not None:
+            kwargs["http_client"] = http_client
         return anthropic.AsyncAnthropic(**kwargs)  # type: ignore[arg-type]
 
     async def validate_connection(self) -> tuple[bool, str]:
