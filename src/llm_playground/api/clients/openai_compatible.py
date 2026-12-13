@@ -21,6 +21,8 @@ from llm_playground.api.base import (
 )
 from llm_playground.api.capabilities import get_model_capabilities
 from llm_playground.api.registry import ProviderSpec
+from llm_playground.helpers.egress import build_pinned_http_client
+from llm_playground.helpers.security import SecurityError
 
 
 def _map_openai_error(exc: OpenAIError) -> ProviderError:
@@ -45,19 +47,30 @@ class OpenAICompatibleAdapter(BaseLLMProvider):
         api_key: str | None,
         base_url: str,
         timeout: float = 15.0,
+        allow_private: bool = True,
     ) -> None:
         self._spec = spec
         self._api_key = api_key or "not-required"
         self._base_url = base_url
         self._timeout = timeout
+        self._allow_private = allow_private
 
     def _client(self) -> AsyncOpenAI:
-        return AsyncOpenAI(
-            api_key=self._api_key,
-            base_url=self._base_url,
-            timeout=self._timeout,
-            max_retries=1,
-        )
+        try:
+            http_client = build_pinned_http_client(
+                self._base_url, timeout=self._timeout, allow_private=self._allow_private
+            )
+        except SecurityError as exc:
+            raise ProviderError(str(exc), status_code=502, code="UPSTREAM_UNAVAILABLE") from exc
+        kwargs: dict[str, object] = {
+            "api_key": self._api_key,
+            "base_url": self._base_url,
+            "timeout": self._timeout,
+            "max_retries": 1,
+        }
+        if http_client is not None:
+            kwargs["http_client"] = http_client
+        return AsyncOpenAI(**kwargs)  # type: ignore[arg-type]
 
     async def validate_connection(self) -> tuple[bool, str]:
         if self._spec.discovery_strategy == "manual" and self._spec.default_models:

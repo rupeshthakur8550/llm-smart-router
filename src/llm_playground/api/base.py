@@ -39,14 +39,32 @@ class EmbeddingResult:
     total_tokens: int = 0
 
 
+_SAFE_PROVIDER_DETAIL = {
+    "AUTHENTICATION_FAILED": "Upstream provider rejected the gateway credentials.",
+    "ACCESS_DENIED": "Upstream provider denied access to the requested model.",
+    "RATE_LIMITED": "Upstream provider rate limit reached. Please retry later.",
+    "UPSTREAM_UNAVAILABLE": "Upstream provider is temporarily unavailable.",
+    "MISSING_CREDENTIALS": "A credential is required for this provider.",
+    "MISSING_BASE_URL": "A base URL is required for this provider.",
+}
+
+
 class ProviderError(Exception):
-    """Normalized provider exception with HTTP-friendly status category."""
+    """Normalized provider exception with HTTP-friendly status category.
+
+    `message` is the raw upstream detail (for server-side logs only). `safe_detail` is the
+    generic, non-leaking text to return to inference-plane clients (CWE-209).
+    """
 
     def __init__(self, message: str, *, status_code: int = 502, code: str = "PROVIDER_ERROR"):
         super().__init__(message)
         self.message = message
         self.status_code = status_code
         self.code = code
+
+    @property
+    def safe_detail(self) -> str:
+        return _SAFE_PROVIDER_DETAIL.get(self.code, "Upstream provider error.")
 
 
 class BaseLLMProvider(ABC):

@@ -2,11 +2,20 @@ import base64
 import hashlib
 import hmac
 import ipaddress
+import logging
 import secrets
 import socket
 from urllib.parse import urlparse
 
 from cryptography.fernet import Fernet, InvalidToken
+
+_log = logging.getLogger(__name__)
+
+# Stable fallback seed used ONLY when no ENCRYPTION_KEY is configured (development).
+# A fixed seed keeps stored credentials decryptable across restarts and worker processes;
+# a random per-process key silently corrupts them. Production requires a real key (the
+# config validator rejects a missing ENCRYPTION_KEY), so this seed never runs there.
+_DEV_FALLBACK_SEED = "llm-playground-dev-insecure-encryption-seed"
 
 
 class SecurityError(ValueError):
@@ -15,14 +24,18 @@ class SecurityError(ValueError):
 
 def _derive_fernet_key(secret: str | None) -> bytes:
     """Derive a valid 32-byte URL-safe base64 Fernet key from a secret string."""
-    if secret:
-        try:
-            Fernet(secret.encode("utf-8"))
-            return secret.encode("utf-8")
-        except (ValueError, TypeError):
-            digest = hashlib.sha256(secret.encode("utf-8")).digest()
-            return base64.urlsafe_b64encode(digest)
-    return Fernet.generate_key()
+    if not secret:
+        _log.warning(
+            "No ENCRYPTION_KEY set; using an insecure fixed development key. "
+            "Set ENCRYPTION_KEY before storing real provider credentials."
+        )
+        secret = _DEV_FALLBACK_SEED
+    try:
+        Fernet(secret.encode("utf-8"))
+        return secret.encode("utf-8")
+    except (ValueError, TypeError):
+        digest = hashlib.sha256(secret.encode("utf-8")).digest()
+        return base64.urlsafe_b64encode(digest)
 
 
 class CredentialCipher:
@@ -70,6 +83,24 @@ def mask_api_key(api_key: str | None) -> str:
     return f"{api_key[:4]}{'*' * (len(api_key) - 8)}{api_key[-4:]}"
 
 
+def assert_public_egress(url: str | None, *, allow_private: bool = True) -> None:
+    """Re-check an already-stored base URL right before an outbound call is made.
+
+    SSRF defense in depth (CWE-918): `validate_base_url` runs when a connection is saved,
+    but DNS can change before the request is made. Calling this immediately before building
+    the HTTP client shrinks the rebind window to the gap between this check and connect.
+
+    ponytail: this is a re-resolve-and-check, not true IP pinning. A resolver that rebinds
+    within that millisecond gap still wins; pin the resolved IP into the transport to close
+    it fully. Proportionate here because only authenticated management users set base_url.
+    """
+    if allow_private or not url:
+        return
+    parsed = urlparse(url.strip())
+    if parsed.hostname:
+        _assert_public_host(parsed.hostname)
+
+
 def validate_base_url(url: str, *, allow_private: bool = True) -> str:
     """Validate base URL scheme and optionally block private/loopback SSRF targets."""
     parsed = urlparse(url.strip())
@@ -110,8 +141,13 @@ def _assert_public_host(hostname: str) -> None:
 
     try:
         infos = socket.getaddrinfo(hostname, None)
-    except socket.gaierror:
-        return
+    except socket.gaierror as exc:
+        # Fail closed (CWE-918): a host we cannot resolve now may resolve to an internal
+        # address when the provider request is actually made. Do not admit the unknown.
+        raise SecurityError(f"Could not resolve host '{hostname}' to verify it is public.") from exc
+
+    if not infos:
+        raise SecurityError(f"Host '{hostname}' did not resolve to any address.")
 
     for info in infos:
         addr = info[4][0]
