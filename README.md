@@ -1,12 +1,14 @@
-# llm-playground
+# llm-smart-router (`llm-playground`)
 
-FastAPI backend for GenAI and agentic workflows, managed with `uv` (Python 3.12+).
+Production-hardened, multi-provider **LLM Gateway, Smart Router & Governance Control Plane** built with FastAPI, PostgreSQL, Redis, and `uv` (Python 3.12+).
 
-## Stack
+## Key Capabilities
 
-- **API & Config:** FastAPI, Uvicorn, Pydantic Settings, `python-dotenv`, `httpx`
-- **GenAI:** `openai`, `anthropic`, `google-genai`, `langchain`, `langchain-openai`, `langgraph`, `tiktoken`
-- **Tooling:** `uv`, `pytest`, `ruff`
+- **Virtual Keys & Hard Budget Caps:** Issue revocable, rotatable `llmp_...` virtual keys with atomic micro-USD and token reservations, RPM/TPM token buckets, and concurrency bulkheads—keeping real provider keys encrypted at rest.
+- **29 Provider Catalog & Unified OpenAI API:** Register connections once, discover and verify models, and serve unified `/v1/chat/completions` (sync + SSE streaming) and `/v1/embeddings` endpoints.
+- **Smart Routing (`model="auto"`):** Cascaded `L0 -> L1` `QueryAnalyzer` (zero-LLM-cost intent/complexity/PII/injection/tool detection + optional ONNX CPU backend), two-stage eligibility + weighted `Q/C/L/R/F` ranking, bounded pre-stream fallback, and explainability headers (`X-Routed-Model`, `X-Route-Reason`).
+- **Adaptive & Premium Optimization (P5–P6):** `intelligence_policy` (`off` / `standard` / `compress`) with protected lossless prompt compression, plus opt-in policy-aware `SemanticResponseCache`, deterministic `validate_and_rerank_candidates`, and bounded `ContextualBanditRouter`.
+- **Observability & Safety:** SSRF DNS-pinned transport, streaming idle/buffer bounds, and failure-isolated low-cardinality OpenTelemetry metrics & tracing.
 
 ## Setup
 
@@ -40,9 +42,12 @@ uv run uvicorn llm_playground.main:app --reload
 
 ## Endpoints
 
-- `GET /health` — Health check and non-secret LLM configuration status
-- `GET /api/v1/models` — List available models from the configured provider
-- `POST /api/v1/chat` — Send a prompt and receive a completion
+- `GET /health` — Liveness & non-secret configuration status
+- `GET /ready` — Readiness probe (PostgreSQL schema revision + Redis ping)
+- `POST /v1/chat/completions` — OpenAI-compatible chat completions (sync & streaming, `model="auto"` smart routing)
+- `POST /v1/embeddings` — OpenAI-compatible embeddings with batch & budget enforcement
+- `POST /api/v1/connections` / `POST /api/v1/connections/{id}/sync` / `POST /api/v1/connections/{id}/models/test` — Provider connection, discovery, and verification (`X-Admin-Key`)
+- `POST /api/v1/keys` — Virtual key issuance, rotation, revocation, and usage accounting (`X-Admin-Key`)
 
 ## Docker (Pull & Plug)
 
@@ -64,22 +69,15 @@ docker run -d --name llm-router -p 8000:8000 \
    docker compose up -d --build
    ```
    Alembic migrations (`upgrade head`) run automatically, and the OpenAI-compatible gateway is ready at `http://localhost:8000/v1/chat/completions` (`GET /health`, `GET /ready`).
-```
 
 The compose file sets `REQUIRE_VIRTUAL_KEY=true`, `TRUST_USER_ID_HEADER=false`, and
 `ALLOW_PRIVATE_BASE_URLS=false` — the posture the production validator enforces. Run a
 single worker unless `REDIS_URL` is set, since the in-memory rate limiter, concurrency
 bulkhead, and circuit breaker are per-process.
 
-To build the image alone:
-
-```bash
-docker build -t llm-playground:latest .
-```
-
 ## Test & Lint
 
 ```bash
-uv run pytest
-uv run ruff check .
+make check
 ```
+(`uv run ruff check .`, `uv run ruff format --check .`, and `uv run pytest` — `190` tests).

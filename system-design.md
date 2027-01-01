@@ -4,9 +4,9 @@
 
 - **System:** `llm-playground` (Multi-Provider LLM Gateway & Control Plane)
 - **Version:** `0.1.0`
-- **Status:** Functional local prototype (`v0.1.0`); P0–P6 production & adaptive intelligence roadmap defined
-- **Last Updated:** 2026-12-15
-- **Implementation Status:** Modular gateway with PostgreSQL and Redis implementations, `13`-table schema, Alembic migrations (`0003_p4_policies`), `29` cataloged providers, three adapter families, governance (`policy_scopes` runtime persistence + `EffectivePolicy`) and intelligence (`OperationalTelemetryTracker`, `ShadowRouter`, `pareto_frontier`) modules, and deployment files. The P4 report records a host-run live `make check` (`166 passed, 0 skipped`) and 30-minute mocked-upstream PostgreSQL/Redis benchmark; this sandbox cannot reach those services and independently reproduces `145 passed, 21 skipped`. The live backup/restore drill is also recorded in the report. **P0–P3 feature scopes are frozen; P4 remains open for recovery/chaos validation, 24-hour soak, TCP reuse, and deployment rollout checks.** See [P4 acceptance report](docs/P4-acceptance-report.md).
+- **Status:** P0–P6 implemented; P4 accepted for local/host deployment readiness
+- **Last Updated:** 2027-01-01
+- **Implementation Status:** Production-hardened FastAPI gateway with SQLite & PostgreSQL (`13`-table schema, Alembic `0003_p4_policies`), Redis distributed state (`RedisConcurrencyLimiter`, `HierarchicalRedisRateLimiter`, `RedisCircuitBreaker`, `RedisTTLCache`), `29` cataloged providers, hierarchical `EffectivePolicy` (`policy_scopes`), cascaded `L0 -> L1` `QueryAnalyzer` (`intelligence/query_analyzer.py`), P5 lossless compression & `RouteExplanation`, P6 opt-in `SemanticResponseCache` / `validate_and_rerank_candidates` / `ContextualBanditRouter`, low-cardinality OTel metrics, streaming idle/buffer bounds, and pull-and-plug Docker (`docker-entrypoint.sh`). Host `make check` passes **`190 passed, 0 skipped`** across `34` test modules (`111` files formatted). See [P4 acceptance report](docs/P4-acceptance-report.md).
 - **Related Documents:**
   - [Production Router Specification](docs/production-router-spec.md) — P0–P4 acceptance criteria and target invariants
   - [Codebase and App State Graph](docs/codebase-state-graph.md) — Refreshed static graph (`1,762` nodes, `4,696` edges across `105` scanned files) and implementation status
@@ -549,21 +549,22 @@ flowchart TD
 - Costs are tracked in integer **micro-USD** (`1 USD = 1,000,000 micro-USD`) using `helpers/pricing.py` (versioned pricing catalog). USD-budgeted virtual keys (`max_cost_micro_usd` set) fail closed with `422` when targeting a model without known pricing (`has_known_pricing()`).
 - **Known Gap:** `usage_source` / `price_source` provenance fields are specified in P2.
 
-### 14.5 Adaptive Intelligence Layer (Implemented v1 + P3/P5–P6 Targets)
+### 14.5 Adaptive Intelligence Layer (Implemented P3 / P5 / P6)
 Built on **minimum necessary intelligence** (deterministic rules first, local ML second, extra LLM calls only when policy-enabled and measurably justified):
 
-1. **L0 / L1 / L2 Classifier Pipeline:**
-   - **L0 + Local N-Gram (Implemented):** Deterministic regex/structural signals (`helpers/query_router.py`) + `LocalSemanticClassifier` (`helpers/semantic_router.py`).
-   - **L1 / L2 Upgrade (Target):** Local ONNX embeddings (BGE-small / MiniLM / multilingual E5-small) and optional small-LLM fallback for ambiguous requests.
-2. **Adaptive Query Rewriting (`intelligence/query_rewriter.py` — Implemented):**
-   - Applies safe local whitespace/filler normalization when `prompt_policy != "raw"` and `routing_profile != "raw"`, while skipping short queries, code blocks, SQL, JSON, and exact-preservation constraints (`translate`, `verbatim`, etc.). Rewritten text remains **untrusted**.
-3. **Two-Stage Model & Provider Reranking (`intelligence/model_ranker.py`, `provider_ranker.py` — Implemented):**
+1. **Cascaded L0 -> L1 Classifier Pipeline (`helpers/query_router.py`, `intelligence/query_analyzer.py`):**
+   - **L0 + Local N-Gram (Implemented):** Deterministic regex/structural signals + `LocalSemanticClassifier` (`helpers/semantic_router.py`).
+   - **L1 Query Analyzer (Implemented):** `QueryAnalyzer` (`intelligence/query_analyzer.py`) cascades L0 fast-path -> `L1NgramClassifier` (trained strictly on `eval_v1.json` `train` split) or optional `onnxruntime` CPU session (`onnx_model_path`), outputting `QueryAnalysis` (`task`, `tier`, `domain`, `role`, `confidence`, `requires_tools`, `pii_detected` -> recommends `"private"` profile, `injection_risk` -> bypasses L0 fast-path, and `< 0.75` confidence fallback to `balanced`, never `frontier`).
+2. **Adaptive Query Rewriting & Lossless Compression (`intelligence/query_rewriter.py` — Implemented):**
+   - `rewrite_query_adaptively()` + `compress_prompt_losslessly()` controlled by `EffectivePolicy.intelligence_policy` (`off` / `standard` / `compress`). Skips short queries, code blocks, SQL, JSON, and exact-preservation constraints (`translate`, `verbatim`, etc.). Rewritten/compressed text remains **untrusted**.
+3. **Two-Stage Model & Provider Reranking + Explainability (`intelligence/model_ranker.py`, `provider_ranker.py` — Implemented):**
    - **Stage 1 (Hard Eligibility Filter):** Enforces tenant ownership, fresh verified access (`MODEL_VERIFICATION_TTL_SECONDS`), capabilities, allowlists, and `private` self-hosted restriction.
    - **Stage 2 (Quality-Constrained Weighted Scoring):** Enforces `min_quality_score`, then ranks eligible candidates via:
      $$S(m) = w_q Q + w_c C + w_l L + w_r R + w_f F$$
-     with default weights $Q=0.40$, $C=0.25$, $L=0.15$, $R=0.15$, $F=0.05$.
+     with default weights $Q=0.40$, $C=0.25$, $L=0.15$, $R=0.15$, $F=0.05$, optional `pareto_frontier()` / `ContextualBanditRouter` (disabled by default via `bandit_exploration_rate=0.0`), and `RouteExplanation` headers (`X-Route-Reason`, `X-Intelligence-Policy`, `X-Prompt-Compressed`, `X-Tokens-Saved-Est`).
    - **Provider Connection Reranking:** Selects the healthiest, lowest-latency connection (`rank_provider_connections()`) when multiple connections serve the same model.
-   - **Optional Response Reranking (Target, disabled by default):** Multi-candidate generation + deterministic validator or judge.
+   - **Optional Response Reranking (`intelligence/response_reranker.py` — Implemented, opt-in):** Deterministic `validate_and_rerank_candidates()` (`require_json`, `require_code_block`, `min_chars`, `forbidden_substrings`).
+   - **Policy-Aware Semantic Cache (`intelligence/semantic_cache.py` — Implemented, opt-in):** `SemanticResponseCache` (disabled by default via `semantic_cache_enabled=False`) partitioned by `SemanticScope(tenant, project, auth_scope, policy_fp, model, routing_profile)` with numeric-constraint guards.
 4. **Adaptive Inference Profiles & Fallback (Implemented):**
    - `ChatCompletionRequest.routing_profile` supports `auto`, `fast`, `economy`, `quality`, `reasoning`, `private` (self-hosted only), and `raw`.
    - `RouteDecision.fallbacks` stores up to 1 pre-stream fallback target; `execute_chat_completion()` retries once on `5xx`/`429` and never retries `400`/`401`/`403`/`404` or mid-stream.
@@ -583,7 +584,7 @@ Built on **minimum necessary intelligence** (deterministic rules first, local ML
 
 ### 15.1 Observability (`helpers/observability.py`)
 - **Structured Logging:** JSON logs with `timestamp`, `level`, `logger`, `request_id`, `trace_id`, `span_id`, and event fields (`http.request`, `llm.generation`). Prompts are redacted unless `OBSERVABILITY_LOG_PROMPTS=true`.
-- **Distributed Tracing:** OpenTelemetry SDK + OTLP HTTP exporter (`OTEL_EXPORTER_OTLP_ENDPOINT` for SigNoz/collectors).
+- **Distributed Tracing & Low-Cardinality Metrics:** OpenTelemetry SDK + bounded `BatchSpanProcessor` (`max_queue_size=2048`, `max_export_batch_size=512`, `export_timeout_millis=2000`) + `PeriodicExportingMetricReader` (`export_interval_millis=15000`, `export_timeout_millis=2000`) emitting `llm_gateway.requests`, `llm_gateway.request.duration_ms`, `llm_gateway.queue.wait_ms`, `llm_gateway.db.pool.checkout_ms`, and `llm_gateway.lock.wait_ms`. `_sanitize_metric_attrs` strips high-cardinality IDs (`user_id`, `tenant_id`, `request_id`, `api_key`), and all telemetry calls are failure-isolated so exporter/Langfuse outages never break inference.
 - **LLM Telemetry:** Optional Langfuse integration (`LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, `LANGFUSE_HOST`).
 
 ### 15.2 Configuration (`config.py`)
@@ -597,7 +598,8 @@ Loaded via `pydantic-settings` from workspace `.env`, project `.env`, or environ
 ## 16. Testing, Deployment & Data Lifecycle
 
 - **Verification Command:** `make check` runs `uv run ruff check .`, `uv run ruff format --check .`, and `uv run pytest`.
-- **Current Test Suite:** `166` passed, `0` skipped across `29` test modules in `tests/` against live local PostgreSQL and Redis (including `test_p4_policy_and_wiring.py`, `test_p4_chaos_and_recovery.py`, `test_p4_correctness.py`, shared `_require_eligible_saved_model` explicit/fallback validation, SQLite & live PostgreSQL late reconciliation, `policy_scopes` runtime persistence, Alembic `0003_p4_policies` upgrade, 13-table SQLite-to-PostgreSQL migration, and SQLite/PostgreSQL DAO contract parity).
+- **Current Test Suite:** **`190` passed, `0` skipped** across `34` test modules in `tests/` against live local PostgreSQL, Redis, and loopback sockets (covering P0–P6, `test_p4_streaming_bounds.py`, `test_l1_query_analyzer.py`, `test_edge_cases_and_human_errors.py`, `test_p5_adaptive_intelligence.py`, `test_p6_premium_optimization.py`, `test_provider_client_registry.py`, Alembic `0003_p4_policies`, and SQLite/PostgreSQL DAO contract parity).
+- **P4 Host Validation & Closure:** All P4 gates—including 30-min chat (`534,285` ok) and 30-min mixed soaks (`580,279` and `579,986` ok at `~322 RPS`), `250`/`500` concurrency stress, `15s` deterministic fallback (`3,036` ok, `0` leaked reservations), `10s` reproducible `--workload fairness`, live-socket TCP reuse, Redis `SIGKILL`/restart (`500.5 ms` lease loss) & worker `SIGKILL` (`1241.84 ms` lease recovery), live `max_connections` (`16/16` pool cap + `390 ms` `SIGTERM` shutdown), and full `docker-compose.yml` Postgres 16 + Redis rollout/rollback—are verified and documented in [P4 acceptance report](docs/P4-acceptance-report.md).
 - **Consolidated Governance, Accounting & Intelligence Wiring:**
   - *Policy Hierarchy (`policy_scopes`):* Persisted `platform`, `tenant`, and `project` scopes (`PolicyScopeRecord` in SQLite, PostgreSQL, and InMemory DAOs) are loaded at request time and intersected (`Platform ∩ Tenant ∩ Project ∩ Key ∩ Request`), failing closed (`403`) on empty allowlists or disallowed routing profiles and fingerprinting effective restrictions for cache keys.
   - *Shared Model Validator & Fallback Consolidation:* `_require_eligible_saved_model()` enforces tenant/project active state, connection ownership/health, model enablement, verification freshness, capability evidence, allowlists, and context limits uniformly across explicit chat, embeddings, and fallback attempts.
