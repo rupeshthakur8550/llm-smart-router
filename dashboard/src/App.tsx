@@ -298,7 +298,17 @@ export function App() {
             ) : (
               <>
                 {tab === "overview" && overview && (
-                  <OverviewView data={overview} traces={traces} callers={callers} />
+                  <OverviewView
+                    data={overview}
+                    traces={traces}
+                    callers={callers}
+                    connectionsCount={connections.length}
+                    verifiedModelsCount={
+                      models.filter((m) => m.access_status === "VERIFIED").length
+                    }
+                    totalModelsCount={models.length}
+                    auditEventsCount={auditEvents.length}
+                  />
                 )}
                 {tab === "callers" && (
                   <CallersView callers={callers} auth={auth} onRefresh={refreshAll} />
