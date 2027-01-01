@@ -186,10 +186,16 @@ class RedisTokenBucketLimiter:
         now_ms = int(time.time() * 1000)
         ttl_ms = 120_000
 
-        res = self._script(
-            keys=[f"{self._prefix}{bucket_key}"],
-            args=[capacity, refill_per_ms, cost, now_ms, ttl_ms],
-        )
+        try:
+            res = self._script(
+                keys=[f"{self._prefix}{bucket_key}"],
+                args=[capacity, refill_per_ms, cost, now_ms, ttl_ms],
+            )
+        except redis.RedisError as exc:
+            raise HTTPException(
+                status_code=503,
+                detail="Distributed rate limiter is temporarily unavailable.",
+            ) from exc
         allowed = int(res[0]) == 1
         retry_after = float(res[1]) / 1000.0
         return allowed, retry_after
@@ -236,11 +242,17 @@ class RedisConcurrencyLimiter:
         # permit I/O does not stall every other coroutine in this worker.
         # ponytail: sync client on a threadpool (ceiling: its thread count). Swap to
         # redis.asyncio if the threadpool itself becomes the bottleneck.
-        res = await asyncio.to_thread(
-            self._acquire_script,
-            keys=[global_key, scope_key],
-            args=[self._global_limit, key_limit or 0, permit_id, now_ms, self._lease_ms],
-        )
+        try:
+            res = await asyncio.to_thread(
+                self._acquire_script,
+                keys=[global_key, scope_key],
+                args=[self._global_limit, key_limit or 0, permit_id, now_ms, self._lease_ms],
+            )
+        except redis.RedisError as exc:
+            raise HTTPException(
+                status_code=503,
+                detail="Distributed concurrency limiter is temporarily unavailable.",
+            ) from exc
         if int(res[0]) != 1:
             status_code = int(res[1])
             detail = (
@@ -402,10 +414,13 @@ class RedisCircuitBreaker:
 
     def allow_request_with_generation(self, key: str) -> tuple[bool, int]:
         """Return (allowed, probe_generation). probe_generation > 0 for HALF_OPEN probes."""
-        res = self._allow_script(
-            keys=[self._rkey(key)],
-            args=[self._recovery_seconds, time.time(), self._probe_lease_seconds],
-        )
+        try:
+            res = self._allow_script(
+                keys=[self._rkey(key)],
+                args=[self._recovery_seconds, time.time(), self._probe_lease_seconds],
+            )
+        except redis.RedisError:
+            return False, 0
         if isinstance(res, (list, tuple)):
             return int(res[0]) == 1, int(res[1])
         return int(res) == 1, 0
@@ -416,37 +431,44 @@ class RedisCircuitBreaker:
 
     def record_success(self, key: str, *, probe_gen: int | None = None) -> None:
         rkey = self._rkey(key)
-        if probe_gen is not None and probe_gen > 0:
+        with contextlib.suppress(redis.RedisError):
+            if probe_gen is not None and probe_gen > 0:
+                state = self._client.hget(rkey, "state")
+                state_str = state.decode("utf-8") if isinstance(state, bytes) else str(state or "")
+                if state_str == "HALF_OPEN":
+                    cur_gen = self._client.hget(rkey, "probe_gen")
+                    cur_int = int(
+                        cur_gen.decode("utf-8") if isinstance(cur_gen, bytes) else cur_gen or 0
+                    )
+                    if cur_int != probe_gen:
+                        return
+            self._client.delete(rkey)
+
+    def record_failure(self, key: str, *, probe_gen: int | None = None) -> None:
+        rkey = self._rkey(key)
+        with contextlib.suppress(redis.RedisError):
             state = self._client.hget(rkey, "state")
             state_str = state.decode("utf-8") if isinstance(state, bytes) else str(state or "")
-            if state_str == "HALF_OPEN":
+            if probe_gen is not None and probe_gen > 0 and state_str == "HALF_OPEN":
                 cur_gen = self._client.hget(rkey, "probe_gen")
                 cur_int = int(
                     cur_gen.decode("utf-8") if isinstance(cur_gen, bytes) else cur_gen or 0
                 )
                 if cur_int != probe_gen:
                     return
-        self._client.delete(rkey)
-
-    def record_failure(self, key: str, *, probe_gen: int | None = None) -> None:
-        rkey = self._rkey(key)
-        state = self._client.hget(rkey, "state")
-        state_str = state.decode("utf-8") if isinstance(state, bytes) else str(state or "")
-        if probe_gen is not None and probe_gen > 0 and state_str == "HALF_OPEN":
-            cur_gen = self._client.hget(rkey, "probe_gen")
-            cur_int = int(cur_gen.decode("utf-8") if isinstance(cur_gen, bytes) else cur_gen or 0)
-            if cur_int != probe_gen:
-                return
-        failures = int(self._client.hincrby(rkey, "failures", 1))
-        if failures >= self._threshold or state_str == "HALF_OPEN":
-            self._client.hset(
-                rkey,
-                mapping={"state": "OPEN", "opened_at": str(time.time())},
-            )
-        self._client.expire(rkey, max(1, int(self._recovery_seconds * 4)))
+            failures = int(self._client.hincrby(rkey, "failures", 1))
+            if failures >= self._threshold or state_str == "HALF_OPEN":
+                self._client.hset(
+                    rkey,
+                    mapping={"state": "OPEN", "opened_at": str(time.time())},
+                )
+            self._client.expire(rkey, max(1, int(self._recovery_seconds * 4)))
 
     def get_state(self, key: str) -> str:
-        state = self._client.hget(self._rkey(key), "state")
+        try:
+            state = self._client.hget(self._rkey(key), "state")
+        except redis.RedisError:
+            return "OPEN"
         if state is None:
             return "CLOSED"
         return state.decode("utf-8") if isinstance(state, bytes) else str(state)
@@ -470,7 +492,10 @@ class RedisTTLCache:
         self._release_flight_script = client.register_script(_FLIGHT_RELEASE_LUA)
 
     def get(self, key: str) -> object | None:
-        raw = self._client.get(f"{self._prefix}{key}")
+        try:
+            raw = self._client.get(f"{self._prefix}{key}")
+        except redis.RedisError:
+            return None
         if raw is None:
             return None
         text = raw.decode("utf-8") if isinstance(raw, bytes) else str(raw)
@@ -483,16 +508,21 @@ class RedisTTLCache:
         if len(serialized.encode("utf-8")) > self._max_entry_bytes:
             return
         ttl = int(ttl_seconds) if ttl_seconds is not None else self._ttl
-        self._client.set(f"{self._prefix}{key}", serialized, ex=max(1, ttl))
+        with contextlib.suppress(redis.RedisError):
+            self._client.set(f"{self._prefix}{key}", serialized, ex=max(1, ttl))
 
     def acquire_flight_lock(self, key: str, *, ttl_seconds: int = 10) -> str | None:
         """Acquire a singleflight stampede-protection lock; returns token or None."""
         token = uuid.uuid4().hex
-        acquired = self._client.set(
-            f"{self._prefix}flight:{key}", token, nx=True, ex=max(1, ttl_seconds)
-        )
+        try:
+            acquired = self._client.set(
+                f"{self._prefix}flight:{key}", token, nx=True, ex=max(1, ttl_seconds)
+            )
+        except redis.RedisError:
+            return None
         return token if acquired else None
 
     def release_flight_lock(self, key: str, token: str) -> None:
         """Atomically release singleflight lock only if still owned by token."""
-        self._release_flight_script(keys=[f"{self._prefix}flight:{key}"], args=[token])
+        with contextlib.suppress(redis.RedisError):
+            self._release_flight_script(keys=[f"{self._prefix}flight:{key}"], args=[token])

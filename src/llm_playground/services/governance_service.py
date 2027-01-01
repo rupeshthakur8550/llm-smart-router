@@ -439,6 +439,12 @@ class GovernanceService:
 
         if record.expires_at is not None and record.expires_at <= datetime.now(UTC):
             raise HTTPException(status_code=401, detail="Virtual API key has expired.")
+        tenant = self._dao.get_tenant(record.tenant_id)
+        if tenant is not None and not tenant.is_active:
+            raise HTTPException(status_code=403, detail="Tenant is deactivated.")
+        project = self._dao.get_project(record.project_id, tenant_id=record.tenant_id)
+        if project is not None and not project.is_active:
+            raise HTTPException(status_code=403, detail="Project is deactivated.")
         return record
 
     def authorize_resolved_request(
