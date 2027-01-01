@@ -276,13 +276,13 @@ export function App() {
       {/* Fixed viewport shell: sidebar stays fixed, only right main scrolls */}
       <div className="flex h-screen overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]">
         <aside
-          className={`hidden h-screen shrink-0 flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-sidebar)] transition-all duration-200 md:flex ${
+          className={`hidden h-screen shrink-0 flex-col bg-[var(--bg-sidebar)] transition-all duration-200 md:flex ${
             sidebarCollapsed ? "w-[72px]" : "w-64"
           }`}
         >
           {/* Brand + Collapse Toggle */}
           <div
-            className={`flex h-16 shrink-0 items-center border-b border-[var(--border-subtle)] ${
+            className={`flex h-16 shrink-0 items-center ${
               sidebarCollapsed ? "justify-center px-2" : "justify-between px-4"
             }`}
           >
