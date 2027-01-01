@@ -72,6 +72,9 @@ class Settings(BaseSettings):
     langfuse_secret_key: str | None = None
     langfuse_host: str = "https://cloud.langfuse.com"
     observability_log_prompts: bool = False
+    semantic_cache_enabled: bool = False
+    semantic_cache_threshold: float = 0.92
+    bandit_exploration_rate: float = 0.0
 
     @model_validator(mode="after")
     def validate_production_settings(self) -> "Settings":
