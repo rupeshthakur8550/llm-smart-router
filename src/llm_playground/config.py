@@ -76,6 +76,20 @@ class Settings(BaseSettings):
     semantic_cache_threshold: float = 0.92
     bandit_exploration_rate: float = 0.0
 
+    @model_validator(mode="before")
+    @classmethod
+    def _strip_surrounding_env_quotes(cls, data: object) -> object:
+        """Docker --env-file preserves literal quotes around values; strip matching quotes."""
+        if not isinstance(data, dict):
+            return data
+        cleaned: dict[object, object] = {}
+        for k, v in data.items():
+            if isinstance(v, str) and len(v) >= 2 and v[0] == v[-1] and v[0] in ('"', "'"):
+                cleaned[k] = v[1:-1]
+            else:
+                cleaned[k] = v
+        return cleaned
+
     @model_validator(mode="after")
     def validate_production_settings(self) -> "Settings":
         """Reject insecure runtime defaults when production mode is selected."""
