@@ -51,6 +51,8 @@ uv run uvicorn llm_playground.main:app --reload
 
 ## Docker (Pull & Plug)
 
+Default local/compose image name: **`llm-smart-router:latest`** (override via `LLMP_IMAGE` in `.env` or environment when pulling from a registry, e.g. `LLMP_IMAGE=ghcr.io/<org>/llm-smart-router:latest`).
+
 ### Option A: Single-Container Quick Start (SQLite on `/data`)
 Run the router immediately with your `.env` or provider key:
 
@@ -63,12 +65,12 @@ docker run -d --name llm-router -p 8000:8000 \
 ```
 
 ### Option B: Production Stack (PostgreSQL 16 + Redis 8 + Auto-Migrations)
-1. Copy `.env.example` to `.env` and set your secrets (`POSTGRES_PASSWORD`, `MANAGEMENT_API_KEY`, `ENCRYPTION_KEY`, `KEY_HASH_PEPPER`, and `DATABASE_URL`).
+1. Copy `.env.example` to `.env` and set your secrets (`POSTGRES_PASSWORD`, `MANAGEMENT_API_KEY`, `ENCRYPTION_KEY`, `KEY_HASH_PEPPER`, and `DATABASE_URL`). Optionally set `LLMP_IMAGE=llm-smart-router:latest` (default).
 2. Start the full stack:
    ```bash
    docker compose up -d --build
    ```
-   Alembic migrations (`upgrade head`) run automatically, and the OpenAI-compatible gateway is ready at `http://localhost:8000/v1/chat/completions` (`GET /health`, `GET /ready`).
+   Alembic migrations (`upgrade head`) run automatically on the `llm-smart-router:latest` image, and the OpenAI-compatible gateway is ready at `http://localhost:8000/v1/chat/completions` (`GET /health`, `GET /ready`).
 
 The compose file sets `REQUIRE_VIRTUAL_KEY=true`, `TRUST_USER_ID_HEADER=false`, and
 `ALLOW_PRIVATE_BASE_URLS=false` — the posture the production validator enforces. Run a
