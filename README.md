@@ -44,20 +44,26 @@ uv run uvicorn llm_playground.main:app --reload
 - `GET /api/v1/models` — List available models from the configured provider
 - `POST /api/v1/chat` — Send a prompt and receive a completion
 
-## Docker (production-safe)
+## Docker (Pull & Plug)
 
-The image defaults to `ENVIRONMENT=production`, runs as a non-root user, keeps the SQLite
-database on the `/data` volume, and never enables auto-reload. Production mode refuses to
-start unless the security-critical secrets are set.
+### Option A: Single-Container Quick Start (SQLite on `/data`)
+Run the router immediately with your `.env` or provider key:
 
 ```bash
-# 1. Generate secrets (keep them out of git)
-export MANAGEMENT_API_KEY=$(python -c "import secrets;print(secrets.token_urlsafe(32))")
-export ENCRYPTION_KEY=$(python -c "from cryptography.fernet import Fernet;print(Fernet.generate_key().decode())")
-export KEY_HASH_PEPPER=$(python -c "import secrets;print(secrets.token_urlsafe(32))")
+docker build -t llm-smart-router:latest .
+docker run -d --name llm-router -p 8000:8000 \
+  --env-file .env \
+  -v llmp-data:/data \
+  llm-smart-router:latest
+```
 
-# 2. Build and run (app + Redis for multi-worker-safe limits)
-docker compose up --build
+### Option B: Production Stack (PostgreSQL 16 + Redis 8 + Auto-Migrations)
+1. Copy `.env.example` to `.env` and set your secrets (`POSTGRES_PASSWORD`, `MANAGEMENT_API_KEY`, `ENCRYPTION_KEY`, `KEY_HASH_PEPPER`, and `DATABASE_URL`).
+2. Start the full stack:
+   ```bash
+   docker compose up -d --build
+   ```
+   Alembic migrations (`upgrade head`) run automatically, and the OpenAI-compatible gateway is ready at `http://localhost:8000/v1/chat/completions` (`GET /health`, `GET /ready`).
 ```
 
 The compose file sets `REQUIRE_VIRTUAL_KEY=true`, `TRUST_USER_ID_HEADER=false`, and

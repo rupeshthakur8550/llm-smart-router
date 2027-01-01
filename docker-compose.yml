@@ -16,7 +16,7 @@ services:
 
   migrate:
     build: .
-    image: llm-playground:latest
+    image: ${LLMP_IMAGE:-llm-playground:latest}
     command: [".venv/bin/alembic", "upgrade", "head"]
     environment:
       DATABASE_URL: ${DATABASE_URL:?set DATABASE_URL}
@@ -27,9 +27,9 @@ services:
 
   app:
     build: .
-    image: llm-playground:latest
+    image: ${LLMP_IMAGE:-llm-playground:latest}
     ports:
-      - "8000:8000"
+      - "${GATEWAY_PORT:-8000}:8000"
     environment:
       ENVIRONMENT: production
       DATABASE_URL: ${DATABASE_URL:?set DATABASE_URL}
