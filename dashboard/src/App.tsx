@@ -297,7 +297,9 @@ export function App() {
               <DashboardSkeleton />
             ) : (
               <>
-                {tab === "overview" && overview && <OverviewView data={overview} />}
+                {tab === "overview" && overview && (
+                  <OverviewView data={overview} traces={traces} callers={callers} />
+                )}
                 {tab === "callers" && (
                   <CallersView callers={callers} auth={auth} onRefresh={refreshAll} />
                 )}
