@@ -2,6 +2,8 @@ import { useCallback, useEffect, useState } from "react";
 import { SkeletonTheme } from "react-loading-skeleton";
 import {
   FiActivity,
+  FiChevronDown,
+  FiChevronUp,
   FiCpu,
   FiDollarSign,
   FiGitBranch,
@@ -10,6 +12,7 @@ import {
   FiMoon,
   FiRefreshCw,
   FiShield,
+  FiSidebar,
   FiSun,
   FiUsers
 } from "react-icons/fi";
@@ -20,7 +23,7 @@ import { CallersView } from "./components/CallersView";
 import { TracesView } from "./components/TracesView";
 import { RoutingLabView } from "./components/RoutingLabView";
 import { BillingView, ProvidersView, SecurityAuditView } from "./components/OpsViews";
-import { Badge, Card, DashboardSkeleton } from "./components/ui";
+import { Card, DashboardSkeleton } from "./components/ui";
 import { useTheme } from "./theme";
 import type { CallerRecord, OverviewResponse, TraceItem } from "./types";
 
@@ -33,15 +36,42 @@ type TabId =
   | "providers"
   | "security";
 
-const NAV_ITEMS: Array<{ id: TabId; label: string; icon: React.ReactNode }> = [
-  { id: "overview", label: "Overview", icon: <FiGrid className="h-4 w-4" /> },
-  { id: "callers", label: "All Callers", icon: <FiUsers className="h-4 w-4" /> },
-  { id: "traces", label: "Traces & Langfuse", icon: <FiActivity className="h-4 w-4" /> },
-  { id: "routing", label: "Routing Lab", icon: <FiGitBranch className="h-4 w-4" /> },
-  { id: "billing", label: "Billing & Ledger", icon: <FiDollarSign className="h-4 w-4" /> },
-  { id: "providers", label: "Providers", icon: <FiCpu className="h-4 w-4" /> },
-  { id: "security", label: "Security & Audit", icon: <FiShield className="h-4 w-4" /> }
+interface NavItem {
+  id: TabId;
+  label: string;
+  icon: React.ReactNode;
+}
+
+const NAV_GROUPS: Array<{ key: string; title: string; items: NavItem[] }> = [
+  {
+    key: "observability",
+    title: "OBSERVABILITY",
+    items: [
+      { id: "callers", label: "All Callers", icon: <FiUsers className="h-4 w-4 shrink-0" /> },
+      { id: "traces", label: "Traces & Langfuse", icon: <FiActivity className="h-4 w-4 shrink-0" /> },
+      { id: "routing", label: "Routing Lab", icon: <FiGitBranch className="h-4 w-4 shrink-0" /> }
+    ]
+  },
+  {
+    key: "governance",
+    title: "GOVERNANCE",
+    items: [
+      { id: "billing", label: "Billing & Ledger", icon: <FiDollarSign className="h-4 w-4 shrink-0" /> },
+      { id: "providers", label: "Providers", icon: <FiCpu className="h-4 w-4 shrink-0" /> },
+      { id: "security", label: "Security & Audit", icon: <FiShield className="h-4 w-4 shrink-0" /> }
+    ]
+  }
 ];
+
+const ALL_LABELS: Record<TabId, string> = {
+  overview: "Dashboard",
+  callers: "All Callers",
+  traces: "Traces & Langfuse",
+  routing: "Routing Lab",
+  billing: "Billing & Ledger",
+  providers: "Providers",
+  security: "Security & Audit"
+};
 
 export function App() {
   const { theme, toggleTheme } = useTheme();
@@ -49,6 +79,12 @@ export function App() {
   const [loginMode, setLoginMode] = useState<"admin_key" | "bearer">("admin_key");
   const [tokenInput, setTokenInput] = useState("");
   const [tab, setTab] = useState<TabId>("overview");
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({
+    observability: true,
+    governance: true,
+    space: false
+  });
   const [windowHours, setWindowHours] = useState(24);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -117,6 +153,10 @@ export function App() {
     saveAuth(null);
     setAuth(null);
     setOverview(null);
+  }
+
+  function toggleGroup(key: string) {
+    setOpenGroups((prev) => ({ ...prev, [key]: !prev[key] }));
   }
 
   const themeToggleBtn = (
@@ -210,55 +250,138 @@ export function App() {
       baseColor={theme === "dark" ? "#1a1d26" : "#ebe5d8"}
       highlightColor={theme === "dark" ? "#262b38" : "#f7f4ec"}
     >
-      <div className="flex min-h-screen bg-[var(--bg-canvas)] text-[var(--text-primary)]">
-        <aside className="hidden w-64 flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-sidebar)] p-4 md:flex">
-          <div className="mb-6 flex items-center justify-between px-2">
-            <div className="flex items-center gap-2.5">
-              <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-sky-500/15 text-[var(--accent-primary)]">
+      {/* Fixed viewport shell: sidebar stays fixed, only right main scrolls */}
+      <div className="flex h-screen overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]">
+        <aside
+          className={`hidden h-screen shrink-0 flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-sidebar)] transition-all duration-200 md:flex ${
+            sidebarCollapsed ? "w-[72px]" : "w-64"
+          }`}
+        >
+          {/* Brand + Collapse Toggle */}
+          <div className="flex h-16 shrink-0 items-center justify-between border-b border-[var(--border-subtle)] px-4">
+            <div className="flex items-center gap-2.5 overflow-hidden">
+              <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-sky-500/15 text-[var(--accent-primary)]">
                 <TbRoute className="h-5 w-5" />
               </div>
-              <div>
-                <div className="text-sm font-semibold tracking-tight text-[var(--text-primary)]">
-                  LLM-Bifröst
-                </div>
-                <div className="text-[10px] font-medium text-[var(--text-muted)]">
-                  Control Plane
-                </div>
-              </div>
+              {!sidebarCollapsed && (
+                <span className="truncate text-base font-semibold tracking-tight text-[var(--text-primary)]">
+                  llm<span className="text-[var(--accent-primary)]">Bifröst</span>
+                </span>
+              )}
             </div>
-            <Badge variant="success">Live</Badge>
+            <button
+              type="button"
+              onClick={() => setSidebarCollapsed((c) => !c)}
+              title={sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"}
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--text-muted)] transition hover:bg-[var(--bg-muted)] hover:text-[var(--text-primary)]"
+            >
+              <FiSidebar className="h-4 w-4" />
+            </button>
           </div>
 
-          <nav className="flex-1 space-y-1">
-            {NAV_ITEMS.map((item) => (
-              <button
-                key={item.id}
-                onClick={() => setTab(item.id)}
-                className={`flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-sm font-medium transition ${
-                  tab === item.id
-                    ? "bg-[var(--bg-card)] text-[var(--accent-primary)] shadow-sm ring-1 ring-[var(--border-subtle)]"
-                    : "text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
-                }`}
-              >
-                {item.icon}
-                {item.label}
-              </button>
-            ))}
-          </nav>
+          {/* Scrollable Sidebar Nav */}
+          <div className="flex-1 overflow-y-auto px-3 py-4">
+            {/* Primary Dashboard Pill */}
+            <button
+              type="button"
+              onClick={() => setTab("overview")}
+              className={`flex w-full items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm font-medium transition ${
+                tab === "overview"
+                  ? "bg-[var(--bg-card)] text-[var(--text-primary)] shadow-sm ring-1 ring-[var(--border-subtle)]"
+                  : "text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+              } ${sidebarCollapsed ? "justify-center px-0" : ""}`}
+            >
+              <FiGrid className="h-4 w-4 shrink-0" />
+              {!sidebarCollapsed && <span>Dashboard</span>}
+            </button>
 
-          <button
-            onClick={handleLogout}
-            className="mt-4 flex items-center gap-2 rounded-xl px-3 py-2 text-xs font-medium text-[var(--text-muted)] transition hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
-          >
-            <FiLogOut className="h-3.5 w-3.5" /> Disconnect
-          </button>
+            <div className="my-4 border-t border-[var(--border-subtle)]" />
+
+            {/* Accordion Groups */}
+            <div className="space-y-4">
+              {NAV_GROUPS.map((group) => {
+                const isOpen = openGroups[group.key] ?? true;
+                return (
+                  <div key={group.key} className="border-b border-[var(--border-subtle)] pb-3">
+                    {!sidebarCollapsed && (
+                      <button
+                        type="button"
+                        onClick={() => toggleGroup(group.key)}
+                        className="mb-2 flex w-full items-center justify-between px-2 text-[11px] font-semibold tracking-wider text-[var(--text-muted)] transition hover:text-[var(--text-primary)]"
+                      >
+                        <span>{group.title}</span>
+                        {isOpen ? (
+                          <FiChevronUp className="h-3.5 w-3.5" />
+                        ) : (
+                          <FiChevronDown className="h-3.5 w-3.5" />
+                        )}
+                      </button>
+                    )}
+
+                    {(isOpen || sidebarCollapsed) && (
+                      <div className="space-y-1">
+                        {group.items.map((item) => (
+                          <button
+                            key={item.id}
+                            type="button"
+                            onClick={() => setTab(item.id)}
+                            title={sidebarCollapsed ? item.label : undefined}
+                            className={`flex w-full items-center gap-3 rounded-xl px-3 py-2 text-sm transition ${
+                              tab === item.id
+                                ? "bg-[var(--bg-card)] font-medium text-[var(--accent-primary)] shadow-sm ring-1 ring-[var(--border-subtle)]"
+                                : "text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+                            } ${sidebarCollapsed ? "justify-center px-0" : ""}`}
+                          >
+                            {item.icon}
+                            {!sidebarCollapsed && <span className="truncate">{item.label}</span>}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+
+              {/* Collapsible MY SPACE group matching reference */}
+              <div>
+                {!sidebarCollapsed && (
+                  <button
+                    type="button"
+                    onClick={() => toggleGroup("space")}
+                    className="mb-2 flex w-full items-center justify-between px-2 text-[11px] font-semibold tracking-wider text-[var(--text-muted)] transition hover:text-[var(--text-primary)]"
+                  >
+                    <span>MY SPACE</span>
+                    {openGroups.space ? (
+                      <FiChevronUp className="h-3.5 w-3.5" />
+                    ) : (
+                      <FiChevronDown className="h-3.5 w-3.5" />
+                    )}
+                  </button>
+                )}
+                {(openGroups.space || sidebarCollapsed) && (
+                  <button
+                    type="button"
+                    onClick={handleLogout}
+                    title={sidebarCollapsed ? "Disconnect" : undefined}
+                    className={`flex w-full items-center gap-3 rounded-xl px-3 py-2 text-sm text-[var(--text-muted)] transition hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] ${
+                      sidebarCollapsed ? "justify-center px-0" : ""
+                    }`}
+                  >
+                    <FiLogOut className="h-4 w-4 shrink-0" />
+                    {!sidebarCollapsed && <span>Disconnect</span>}
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
         </aside>
 
-        <div className="flex flex-1 flex-col">
-          <header className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--bg-card)]/70 px-6 py-3.5 backdrop-blur-md">
+        {/* Right Column: Sticky Header + Independently Scrollable Main */}
+        <div className="flex flex-1 flex-col overflow-hidden">
+          <header className="flex h-16 shrink-0 flex-wrap items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--bg-card)]/80 px-6 backdrop-blur-md">
             <div>
               <h2 className="text-base font-semibold text-[var(--text-primary)]">
-                {NAV_ITEMS.find((n) => n.id === tab)?.label}
+                {ALL_LABELS[tab]}
               </h2>
               <p className="text-[11px] text-[var(--text-muted)]">
                 Multi-tenant routing, Langfuse traces, and financial governance
@@ -286,7 +409,7 @@ export function App() {
             </div>
           </header>
 
-          <main className="flex-1 p-6">
+          <main className="flex-1 overflow-y-auto p-6">
             {error && (
               <div className="mb-4 rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-xs text-rose-600 dark:text-rose-200">
                 {error}
