@@ -5,7 +5,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID, uuid4, uuid5
 
 from llm_playground.dao.base import AuditEventRecord, ConnectionDAO
@@ -28,6 +28,10 @@ class ExternalUsageRecord:
     total_tokens: int
     cost_micro_usd: int
     currency: str = "USD"
+    granularity: Literal["request", "aggregate"] = "request"
+    provider_request_id: str | None = None
+    provider_account_id: str | None = None
+    usage_period: str | None = None
     reported_at: datetime | None = None
 
 
@@ -53,6 +57,7 @@ class ReconciliationSummary:
     matched: int
     mismatched: int
     missing_internal: int
+    aggregate_variances: int
     duplicate_ignored: int
     mismatches: tuple[BillingMismatchItem, ...]
 
@@ -172,6 +177,7 @@ class BillingReconciliationService:
         matched = 0
         mismatched = 0
         missing_internal = 0
+        aggregate_variances = 0
         duplicate_ignored = 0
         mismatches: list[BillingMismatchItem] = []
         internal_map = internal_costs_by_request or {}
@@ -182,6 +188,22 @@ class BillingReconciliationService:
                 duplicate_ignored += 1
                 continue
             self._seen_external_ids.add(dedup_key)
+
+            # Aggregate billing data must NEVER be attributed to an individual reservation.
+            if rec.granularity == "aggregate":
+                aggregate_variances += 1
+                mismatches.append(
+                    BillingMismatchItem(
+                        request_id=rec.request_id,
+                        provider_code=rec.provider_code,
+                        model=rec.model,
+                        internal_cost_micro_usd=None,
+                        external_cost_micro_usd=rec.cost_micro_usd,
+                        delta_micro_usd=None,
+                        reason="aggregate_variance",
+                    )
+                )
+                continue
 
             res_id = reservation_map.get(rec.request_id)
             if res_id is not None:
@@ -248,6 +270,7 @@ class BillingReconciliationService:
                     "matched": matched,
                     "mismatched": mismatched,
                     "missing_internal": missing_internal,
+                    "aggregate_variances": aggregate_variances,
                     "duplicate_ignored": duplicate_ignored,
                 },
                 request_id=get_current_request_id() or f"recon-{tenant_id}",
@@ -260,6 +283,7 @@ class BillingReconciliationService:
             matched=matched,
             mismatched=mismatched,
             missing_internal=missing_internal,
+            aggregate_variances=aggregate_variances,
             duplicate_ignored=duplicate_ignored,
             mismatches=tuple(mismatches),
         )

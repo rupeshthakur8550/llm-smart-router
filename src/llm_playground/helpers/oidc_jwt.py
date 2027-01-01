@@ -16,9 +16,10 @@ from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from fastapi import HTTPException
 
 from llm_playground.config import Settings
-from llm_playground.helpers.security import assert_public_egress
+from llm_playground.helpers.security import SecurityError, assert_public_egress, validate_base_url
 
 _ALLOWED_ROLES = frozenset({"platform_admin", "tenant_admin", "developer", "auditor"})
+_MAX_JWKS_BYTES = 256 * 1024  # 256 KiB response size cap
 
 
 @dataclass(frozen=True, slots=True)
@@ -63,18 +64,36 @@ class JWKSCache:
 
     def refresh(self, settings: Settings) -> None:
         if settings.oidc_jwks_json:
-            payload = json.loads(settings.oidc_jwks_json)
+            try:
+                payload = json.loads(settings.oidc_jwks_json)
+            except ValueError as exc:
+                raise HTTPException(status_code=401, detail="Malformed OIDC JWKS payload.") from exc
             self.load_jwks_dict(payload, source_sig=settings.oidc_jwks_json)
             return
         if not settings.oidc_jwks_url:
             raise HTTPException(status_code=401, detail="OIDC JWKS source is not configured.")
-        assert_public_egress(
-            settings.oidc_jwks_url,
-            allow_private=settings.allow_private_base_urls and self._allow_private,
-        )
-        resp = httpx.get(settings.oidc_jwks_url, timeout=5.0, follow_redirects=False)
-        resp.raise_for_status()
-        self.load_jwks_dict(resp.json(), source_sig=settings.oidc_jwks_url)
+        allow_priv = settings.allow_private_base_urls and self._allow_private
+        try:
+            validate_base_url(settings.oidc_jwks_url, allow_private=allow_priv)
+            assert_public_egress(settings.oidc_jwks_url, allow_private=allow_priv)
+        except SecurityError as exc:
+            raise HTTPException(status_code=401, detail="Invalid OIDC JWKS URL.") from exc
+
+        try:
+            resp = httpx.get(settings.oidc_jwks_url, timeout=5.0, follow_redirects=False)
+        except httpx.HTTPError as exc:
+            raise HTTPException(status_code=401, detail="OIDC JWKS endpoint unavailable.") from exc
+        if 300 <= resp.status_code < 400:
+            raise HTTPException(status_code=401, detail="OIDC JWKS redirects are disallowed.")
+        if resp.status_code != 200 or len(resp.content) > _MAX_JWKS_BYTES:
+            raise HTTPException(status_code=401, detail="Invalid OIDC JWKS response.")
+        try:
+            payload = resp.json()
+        except ValueError as exc:
+            raise HTTPException(status_code=401, detail="Malformed OIDC JWKS JSON.") from exc
+        if not isinstance(payload, dict):
+            raise HTTPException(status_code=401, detail="Malformed OIDC JWKS structure.")
+        self.load_jwks_dict(payload, source_sig=settings.oidc_jwks_url)
 
     def get_key(self, kid: str, settings: Settings) -> rsa.RSAPublicKey:
         source_sig = settings.oidc_jwks_json or settings.oidc_jwks_url
