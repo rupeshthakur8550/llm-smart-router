@@ -204,13 +204,18 @@ export function App() {
         <div className="mb-4 flex w-full max-w-md justify-end">{themeToggleBtn}</div>
         <Card className="w-full max-w-md p-7">
           <form onSubmit={handleLogin} className="space-y-5">
-            <div className="flex items-center gap-3">
-              <BifrostLogo variant={logoVariant} className="h-11 w-11 shrink-0" />
+            <div className="flex items-center gap-3.5">
+              <BifrostLogo variant={logoVariant} className="h-12 w-12 shrink-0" />
               <div>
-                <h1 className="text-lg font-semibold text-[var(--text-primary)]">
-                  LLM-Bifröst Control Plane
+                <h1 className="font-display flex items-center gap-2 text-xl font-bold tracking-tight text-[var(--text-primary)]">
+                  <span className="rounded-md bg-[var(--bg-muted)] px-1.5 py-0.5 font-mono text-[11px] font-semibold uppercase tracking-widest text-[var(--text-secondary)]">
+                    LLM
+                  </span>
+                  <span className="bg-gradient-to-r from-violet-500 via-sky-500 to-emerald-500 bg-clip-text text-transparent">
+                    Bifröst
+                  </span>
                 </h1>
-                <p className="text-xs text-[var(--text-muted)]">
+                <p className="mt-0.5 text-xs text-[var(--text-muted)]">
                   Sign in with Management Key or OIDC Bearer JWT
                 </p>
               </div>
@@ -276,25 +281,41 @@ export function App() {
           }`}
         >
           {/* Brand + Collapse Toggle */}
-          <div className="flex h-16 shrink-0 items-center justify-between border-b border-[var(--border-subtle)] px-4">
+          <div
+            className={`flex shrink-0 items-center border-b border-[var(--border-subtle)] transition-all ${
+              sidebarCollapsed
+                ? "flex-col justify-center gap-2 py-3 px-2"
+                : "h-16 justify-between px-4"
+            }`}
+          >
             <button
               type="button"
               onClick={() => setLogoModalOpen(true)}
               title="Click to preview 6 logo variants"
-              className="flex items-center gap-2.5 overflow-hidden text-left transition hover:opacity-85"
+              className="flex items-center gap-2.5 text-left transition hover:opacity-85"
             >
               <BifrostLogo variant={logoVariant} className="h-8 w-8 shrink-0" />
               {!sidebarCollapsed && (
-                <span className="truncate text-base font-semibold tracking-tight text-[var(--text-primary)]">
-                  llm<span className="text-[var(--accent-primary)]">Bifröst</span>
-                </span>
+                <div className="leading-none">
+                  <div className="font-display flex items-center gap-1.5 text-[17px] font-bold tracking-tight">
+                    <span className="rounded bg-[var(--bg-muted)] px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-widest text-[var(--text-secondary)]">
+                      LLM
+                    </span>
+                    <span className="bg-gradient-to-r from-violet-500 via-sky-500 to-emerald-500 bg-clip-text text-transparent">
+                      Bifröst
+                    </span>
+                  </div>
+                  <div className="mt-1 font-mono text-[9px] uppercase tracking-[0.2em] text-[var(--text-muted)]">
+                    Smart Router
+                  </div>
+                </div>
               )}
             </button>
             <button
               type="button"
               onClick={() => setSidebarCollapsed((c) => !c)}
               title={sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"}
-              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--text-muted)] transition hover:bg-[var(--bg-muted)] hover:text-[var(--text-primary)]"
+              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[var(--text-muted)] transition hover:bg-[var(--bg-muted)] hover:text-[var(--text-primary)]"
             >
               <FiSidebar className="h-4 w-4" />
             </button>
