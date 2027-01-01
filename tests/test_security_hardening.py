@@ -148,3 +148,72 @@ def test_ssrf_pin_follows_no_redirects(monkeypatch: pytest.MonkeyPatch) -> None:
     pinned = build_pinned_http_client("https://api.example.com/v1", timeout=5, allow_private=False)
     assert pinned is not None
     assert pinned.follow_redirects is False
+
+
+def test_additional_config_secrets_encrypted_at_rest_and_redacted_on_read() -> None:
+    from llm_playground.helpers.security import (
+        decrypt_config_secrets,
+        encrypt_config_secrets,
+        redact_config_secrets,
+    )
+    from llm_playground.schemas.connections import ConnectionCreateRequest, ConnectionUpdateRequest
+
+    cipher = CredentialCipher("unit-test-secret")
+    raw_cfg: dict[str, object] = {
+        "region": "us-east-1",
+        "deployment_name": "gpt-prod",
+        "monkey": "not-a-secret",
+        "aws_secret_access_key": "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+        "credentials": {"client_secret": "s3cr3t-value", "nested_token": "tok-123"},
+    }
+
+    encrypted = encrypt_config_secrets(raw_cfg, cipher)
+    assert encrypted["region"] == "us-east-1"
+    assert encrypted["monkey"] == "not-a-secret"
+    assert isinstance(encrypted["aws_secret_access_key"], str)
+    assert encrypted["aws_secret_access_key"].startswith("enc::")
+    assert "wJalrXUtnFEMI" not in encrypted["aws_secret_access_key"]
+    assert isinstance(encrypted["credentials"], dict)
+    assert str(encrypted["credentials"]["client_secret"]).startswith("enc::")
+    assert encrypt_config_secrets(encrypted, cipher) == encrypted  # idempotent
+
+    assert decrypt_config_secrets(encrypted, cipher) == raw_cfg
+
+    redacted = redact_config_secrets(encrypted)
+    assert redacted["region"] == "us-east-1"
+    assert redacted["aws_secret_access_key"] == "***REDACTED***"
+    assert redacted["credentials"] == {
+        "client_secret": "***REDACTED***",
+        "nested_token": "***REDACTED***",
+    }
+
+    # Verify ConnectionService encrypts on create/update and redacts on read
+    import asyncio
+
+    dao = InMemoryDAO()
+    svc = ConnectionService(dao=dao, cipher=cipher, settings=Settings(_env_file=None))
+    created = asyncio.run(
+        svc.create_connection(
+            ConnectionCreateRequest(
+                provider_code="openai",
+                connection_name="Test Enc",
+                api_key="sk-test-1234",
+                additional_config=raw_cfg,
+                auto_discover=False,
+            )
+        )
+    )
+    assert created.additional_config["aws_secret_access_key"] == "***REDACTED***"
+    assert created.additional_config["region"] == "us-east-1"
+    stored = dao.get_connection(created.id)
+    assert stored is not None
+    assert str(stored.additional_config["aws_secret_access_key"]).startswith("enc::")
+
+    updated = svc.update_connection(
+        created.id,
+        ConnectionUpdateRequest(additional_config={"region": "eu-west-1", "x-api-key": "new-sec"}),
+    )
+    assert updated.additional_config == {"region": "eu-west-1", "x-api-key": "***REDACTED***"}
+    stored_after = dao.get_connection(created.id)
+    assert stored_after is not None
+    assert str(stored_after.additional_config["x-api-key"]).startswith("enc::")

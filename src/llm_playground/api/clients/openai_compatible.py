@@ -1,5 +1,6 @@
 import uuid
 from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 
 from openai import (
     APIConnectionError,
@@ -20,12 +21,19 @@ from llm_playground.api.base import (
     ProviderError,
 )
 from llm_playground.api.capabilities import get_model_capabilities
+from llm_playground.api.client_registry import client_identity, provider_client_registry
 from llm_playground.api.registry import ProviderSpec
-from llm_playground.helpers.egress import build_pinned_http_client
+from llm_playground.helpers.egress import build_pinned_http_client, is_response_limit_error
 from llm_playground.helpers.security import SecurityError
 
 
 def _map_openai_error(exc: OpenAIError) -> ProviderError:
+    if is_response_limit_error(exc):
+        return ProviderError(
+            "Upstream response violated size or encoding limits.",
+            status_code=502,
+            code="BAD_UPSTREAM_RESPONSE",
+        )
     if isinstance(exc, AuthenticationError):
         return ProviderError(str(exc), status_code=401, code="AUTHENTICATION_FAILED")
     if isinstance(exc, PermissionDeniedError):
@@ -48,14 +56,18 @@ class OpenAICompatibleAdapter(BaseLLMProvider):
         base_url: str,
         timeout: float = 15.0,
         allow_private: bool = True,
+        client_scope: str = "ephemeral",
+        connection_version: int = 0,
     ) -> None:
         self._spec = spec
         self._api_key = api_key or "not-required"
         self._base_url = base_url
         self._timeout = timeout
         self._allow_private = allow_private
+        self._client_scope = client_scope
+        self._connection_version = connection_version
 
-    def _client(self) -> AsyncOpenAI:
+    def _new_client(self) -> AsyncOpenAI:
         try:
             http_client = build_pinned_http_client(
                 self._base_url, timeout=self._timeout, allow_private=self._allow_private
@@ -66,11 +78,24 @@ class OpenAICompatibleAdapter(BaseLLMProvider):
             "api_key": self._api_key,
             "base_url": self._base_url,
             "timeout": self._timeout,
-            "max_retries": 1,
+            "max_retries": 0,
         }
         if http_client is not None:
             kwargs["http_client"] = http_client
         return AsyncOpenAI(**kwargs)  # type: ignore[arg-type]
+
+    @asynccontextmanager
+    async def _client(self) -> AsyncIterator[AsyncOpenAI]:
+        key = client_identity(
+            scope=self._client_scope,
+            connection_version=self._connection_version,
+            api_key=self._api_key,
+            base_url=self._base_url,
+            timeout=self._timeout,
+            allow_private=self._allow_private,
+        )
+        async with provider_client_registry.lease(key, self._new_client) as client:
+            yield client
 
     async def validate_connection(self) -> tuple[bool, str]:
         if self._spec.discovery_strategy == "manual" and self._spec.default_models:

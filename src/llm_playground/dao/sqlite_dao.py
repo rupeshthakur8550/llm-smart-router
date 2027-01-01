@@ -6,8 +6,11 @@ from uuid import UUID, uuid4
 from llm_playground.api.base import DiscoveredModel
 from llm_playground.dao.base import (
     AuditEventRecord,
+    CapabilityVerificationRecord,
     ConnectionRecord,
+    ModelBenchmarkRecord,
     ModelRecord,
+    PolicyScopeRecord,
     ProjectRecord,
     RevocationRequestRecord,
     TenantRecord,
@@ -48,6 +51,7 @@ def _row_to_connection(row: sqlite3.Row) -> ConnectionRecord:
         masked_api_key=row["masked_api_key"],
         additional_config=json.loads(row["additional_config"]),
         connection_status=row["connection_status"],
+        connection_version=int(row["connection_version"]),
         last_verified_at=(
             datetime.fromisoformat(row["last_verified_at"]) if row["last_verified_at"] else None
         ),
@@ -182,6 +186,14 @@ class SqliteDAO:
             self._db.conn.commit()
         return record
 
+    def get_tenant(self, tenant_id: str) -> TenantRecord | None:
+        with self._db.lock:
+            row = self._db.conn.execute(
+                "SELECT * FROM tenants WHERE id = ?",
+                (tenant_id,),
+            ).fetchone()
+            return _row_to_tenant(row) if row is not None else None
+
     def list_tenants(self, *, tenant_id: str | None = None) -> list[TenantRecord]:
         with self._db.lock:
             if tenant_id is None:
@@ -212,6 +224,20 @@ class SqliteDAO:
             self._db.conn.commit()
         return record
 
+    def get_project(self, project_id: str, *, tenant_id: str | None = None) -> ProjectRecord | None:
+        with self._db.lock:
+            if tenant_id is None:
+                row = self._db.conn.execute(
+                    "SELECT * FROM projects WHERE id = ?",
+                    (project_id,),
+                ).fetchone()
+            else:
+                row = self._db.conn.execute(
+                    "SELECT * FROM projects WHERE id = ? AND tenant_id = ?",
+                    (project_id, tenant_id),
+                ).fetchone()
+            return _row_to_project(row) if row is not None else None
+
     def list_projects(self, tenant_id: str) -> list[ProjectRecord]:
         with self._db.lock:
             rows = self._db.conn.execute(
@@ -227,8 +253,8 @@ class SqliteDAO:
                 INSERT INTO llm_connections (
                     id, tenant_id, user_id, provider_id, provider_code, connection_name,
                     base_url, encrypted_api_key, masked_api_key, additional_config,
-                    connection_status, last_verified_at, created_at, updated_at
-                ) VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    connection_status, connection_version, last_verified_at, created_at, updated_at
+                ) VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     str(record.id),
@@ -241,6 +267,7 @@ class SqliteDAO:
                     record.masked_api_key,
                     json.dumps(record.additional_config),
                     record.connection_status,
+                    record.connection_version,
                     record.last_verified_at.isoformat() if record.last_verified_at else None,
                     record.created_at.isoformat(),
                     record.updated_at.isoformat(),
@@ -260,6 +287,7 @@ class SqliteDAO:
                     masked_api_key = ?,
                     additional_config = ?,
                     connection_status = ?,
+                    connection_version = ?,
                     last_verified_at = ?,
                     updated_at = ?
                 WHERE id = ? AND (? IS NULL OR tenant_id = ?)
@@ -271,6 +299,7 @@ class SqliteDAO:
                     record.masked_api_key,
                     json.dumps(record.additional_config),
                     record.connection_status,
+                    record.connection_version,
                     record.last_verified_at.isoformat() if record.last_verified_at else None,
                     record.updated_at.isoformat(),
                     str(record.id),
@@ -399,6 +428,144 @@ class SqliteDAO:
             )
             self._db.conn.commit()
             return cursor.rowcount > 0
+
+    def invalidate_connection_models(
+        self,
+        connection_id: UUID,
+        *,
+        tenant_id: str | None = None,
+    ) -> int:
+        with self._db.lock:
+            cursor = self._db.conn.execute(
+                """
+                UPDATE llm_models
+                SET access_status = 'DISCOVERED', last_test_latency_ms = NULL, last_tested_at = NULL
+                WHERE connection_id = ?
+                  AND (? IS NULL OR EXISTS (
+                      SELECT 1 FROM llm_connections c
+                      WHERE c.id = llm_models.connection_id AND c.tenant_id = ?
+                  ))
+                """,
+                (str(connection_id), tenant_id, tenant_id),
+            )
+            self._db.conn.execute(
+                """
+                UPDATE model_capability_verifications
+                SET status = 'STALE'
+                WHERE connection_id = ?
+                  AND (? IS NULL OR EXISTS (
+                      SELECT 1 FROM llm_connections c
+                      WHERE c.id = model_capability_verifications.connection_id
+                        AND c.tenant_id = ?
+                  ))
+                """,
+                (str(connection_id), tenant_id, tenant_id),
+            )
+            self._db.conn.commit()
+            return cursor.rowcount
+
+    def upsert_capability_verification(
+        self,
+        record: CapabilityVerificationRecord,
+    ) -> CapabilityVerificationRecord:
+        with self._db.lock:
+            self._db.conn.execute(
+                """
+                INSERT INTO model_capability_verifications (
+                    id, connection_id, connection_version, model_id, capability,
+                    status, verified_at, expires_at, probe_version, latency_ms, failure_code
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(connection_id, model_id, capability) DO UPDATE SET
+                    connection_version = excluded.connection_version,
+                    status = excluded.status,
+                    verified_at = excluded.verified_at,
+                    expires_at = excluded.expires_at,
+                    probe_version = excluded.probe_version,
+                    latency_ms = excluded.latency_ms,
+                    failure_code = excluded.failure_code
+                """,
+                (
+                    str(record.id),
+                    str(record.connection_id),
+                    record.connection_version,
+                    record.model_id,
+                    record.capability,
+                    record.status,
+                    record.verified_at.isoformat() if record.verified_at else None,
+                    record.expires_at.isoformat() if record.expires_at else None,
+                    record.probe_version,
+                    record.latency_ms,
+                    record.failure_code,
+                ),
+            )
+            self._db.conn.commit()
+            return record
+
+    def get_capability_verification(
+        self,
+        connection_id: UUID,
+        model_id: str,
+        capability: str,
+    ) -> CapabilityVerificationRecord | None:
+        row = self._db.conn.execute(
+            """
+            SELECT * FROM model_capability_verifications
+            WHERE connection_id = ? AND model_id = ? AND capability = ?
+            """,
+            (str(connection_id), model_id, capability),
+        ).fetchone()
+        if row is None:
+            return None
+        return CapabilityVerificationRecord(
+            id=UUID(row["id"]),
+            connection_id=UUID(row["connection_id"]),
+            connection_version=int(row["connection_version"]),
+            model_id=row["model_id"],
+            capability=row["capability"],
+            status=row["status"],
+            verified_at=datetime.fromisoformat(row["verified_at"]) if row["verified_at"] else None,
+            expires_at=datetime.fromisoformat(row["expires_at"]) if row["expires_at"] else None,
+            probe_version=row["probe_version"],
+            latency_ms=row["latency_ms"],
+            failure_code=row["failure_code"],
+        )
+
+    def list_capability_verifications(
+        self,
+        connection_ids: list[UUID],
+        capability: str,
+    ) -> dict[tuple[UUID, str], CapabilityVerificationRecord]:
+        if not connection_ids:
+            return {}
+        placeholders = ",".join("?" for _ in connection_ids)
+        rows = self._db.conn.execute(
+            f"""
+            SELECT * FROM model_capability_verifications
+            WHERE capability = ? AND connection_id IN ({placeholders})
+            """,
+            (capability, *(str(cid) for cid in connection_ids)),
+        ).fetchall()
+        result: dict[tuple[UUID, str], CapabilityVerificationRecord] = {}
+        for row in rows:
+            rec = CapabilityVerificationRecord(
+                id=UUID(row["id"]),
+                connection_id=UUID(row["connection_id"]),
+                connection_version=int(row["connection_version"]),
+                model_id=row["model_id"],
+                capability=row["capability"],
+                status=row["status"],
+                verified_at=(
+                    datetime.fromisoformat(row["verified_at"]) if row["verified_at"] else None
+                ),
+                expires_at=(
+                    datetime.fromisoformat(row["expires_at"]) if row["expires_at"] else None
+                ),
+                probe_version=row["probe_version"],
+                latency_ms=row["latency_ms"],
+                failure_code=row["failure_code"],
+            )
+            result[(rec.connection_id, rec.model_id)] = rec
+        return result
 
     def list_models(
         self,
@@ -685,7 +852,8 @@ class SqliteDAO:
                 if admitted and key["per_user_token_budget"] is not None:
                     pending_row = self._db.conn.execute(
                         "SELECT COALESCE(SUM(reserved_tokens), 0) AS r FROM usage_reservations "
-                        "WHERE virtual_key_id = ? AND user_id = ? AND status = 'PENDING'",
+                        "WHERE virtual_key_id = ? AND user_id = ? "
+                        "AND status IN ('PENDING', 'IN_FLIGHT', 'UNCERTAIN')",
                         (str(key_id), user_id),
                     ).fetchone()
                     admitted = budget_admits(
@@ -739,6 +907,26 @@ class SqliteDAO:
         with self._db.lock:
             self._db.conn.execute("BEGIN IMMEDIATE")
             try:
+                claimed, res_cost, res_tokens = self._claim_reservation_with_amounts(
+                    reservation_id,
+                    "SETTLED",
+                    key_id=log.virtual_key_id,
+                    allow_late=True,
+                )
+                if not claimed:
+                    self._db.conn.commit()
+                    return
+                request_id = log.request_id
+                user_id = log.user_id
+                if reservation_id is not None:
+                    reservation = self._db.conn.execute(
+                        "SELECT request_id, user_id FROM usage_reservations WHERE id = ?",
+                        (str(reservation_id),),
+                    ).fetchone()
+                    if reservation is None:
+                        raise ValueError("Budget reservation does not exist.")
+                    request_id = reservation["request_id"]
+                    user_id = reservation["user_id"]
                 self._db.conn.execute(
                     """
                     INSERT INTO usage_logs (
@@ -750,11 +938,11 @@ class SqliteDAO:
                     """,
                     (
                         str(log.id),
-                        log.request_id,
+                        request_id,
                         log.tenant_id,
                         log.project_id,
                         str(log.virtual_key_id),
-                        log.user_id,
+                        user_id,
                         log.model,
                         log.provider_code,
                         log.prompt_tokens,
@@ -767,7 +955,16 @@ class SqliteDAO:
                         log.created_at.isoformat(),
                     ),
                 )
-                give_back = self._claim_reservation(reservation_id, "SETTLED")
+                give_back_cost = (
+                    (res_cost if res_cost is not None else log.reserved_cost_micro_usd)
+                    if claimed
+                    else 0
+                )
+                give_back_tokens = (
+                    (res_tokens if res_tokens is not None else log.reserved_tokens)
+                    if claimed
+                    else 0
+                )
                 self._db.conn.execute(
                     """
                     UPDATE virtual_keys SET
@@ -779,8 +976,8 @@ class SqliteDAO:
                     WHERE id = ?
                     """,
                     (
-                        log.reserved_cost_micro_usd if give_back else 0,
-                        log.reserved_tokens if give_back else 0,
+                        give_back_cost,
+                        give_back_tokens,
                         log.total_tokens,
                         log.actual_cost_micro_usd,
                         log.created_at.isoformat(),
@@ -801,7 +998,10 @@ class SqliteDAO:
         reservation_id: UUID | None = None,
     ) -> None:
         with self._db.lock:
-            if self._claim_reservation(reservation_id, "RELEASED"):
+            claimed, res_cost, res_tokens = self._claim_reservation_with_amounts(
+                reservation_id, "RELEASED", key_id=key_id
+            )
+            if claimed:
                 self._db.conn.execute(
                     """
                     UPDATE virtual_keys
@@ -809,23 +1009,63 @@ class SqliteDAO:
                         reserved_tokens = MAX(0, reserved_tokens - ?)
                     WHERE id = ?
                     """,
-                    (amount_micro_usd, reserve_tokens, str(key_id)),
+                    (
+                        res_cost if res_cost is not None else amount_micro_usd,
+                        res_tokens if res_tokens is not None else reserve_tokens,
+                        str(key_id),
+                    ),
                 )
             self._db.conn.commit()
 
-    def _claim_reservation(self, reservation_id: UUID | None, new_status: str) -> bool:
-        """Move a PENDING reservation to new_status; False if already settled/expired/released.
-
-        Prevents returning the same reserved amount twice (e.g. sweeper expired it first).
-        Callers hold the DB lock. Untracked (None) reservations are always claimable.
-        """
+    def _claim_reservation_with_amounts(
+        self,
+        reservation_id: UUID | None,
+        new_status: str,
+        *,
+        key_id: UUID | None = None,
+        request_id: str | None = None,
+        user_id: str | None = None,
+        allow_late: bool = False,
+    ) -> tuple[bool, int | None, int | None]:
+        """Move a PENDING/IN_FLIGHT reservation to new_status and return its reserved amounts."""
         if reservation_id is None:
-            return True
-        cursor = self._db.conn.execute(
-            "UPDATE usage_reservations SET status = ? WHERE id = ? AND status = 'PENDING'",
-            (new_status, str(reservation_id)),
+            return True, None, None
+        allowed_statuses = (
+            "status IN ('PENDING', 'IN_FLIGHT', 'EXPIRED')"
+            if allow_late
+            else "status IN ('PENDING', 'IN_FLIGHT')"
         )
-        return cursor.rowcount > 0
+        clauses = ["id = ?", allowed_statuses]
+        params = [str(reservation_id)]
+        if key_id is not None:
+            clauses.append("virtual_key_id = ?")
+            params.append(str(key_id))
+        if request_id is not None:
+            clauses.append("request_id = ?")
+            params.append(request_id)
+        if user_id is not None:
+            clauses.append("user_id = ?")
+            params.append(user_id)
+        where = " AND ".join(clauses)
+        row = self._db.conn.execute(
+            f"SELECT status, reserved_micro_usd, reserved_tokens "
+            f"FROM usage_reservations WHERE {where}",
+            params,
+        ).fetchone()
+        if row is None:
+            return False, None, None
+        late = row["status"] == "EXPIRED"
+        cursor = self._db.conn.execute(
+            f"UPDATE usage_reservations SET status = ? WHERE {where}",
+            ["SETTLED_LATE" if late else new_status, *params],
+        )
+        if cursor.rowcount == 0:
+            return False, None, None
+        return (
+            True,
+            0 if late else int(row["reserved_micro_usd"]),
+            0 if late else int(row["reserved_tokens"]),
+        )
 
     def reset_usage(self, key_id: UUID, *, tenant_id: str | None = None) -> bool:
         now = datetime.now(UTC).isoformat()
@@ -854,31 +1094,205 @@ class SqliteDAO:
         ).fetchone()
         return int(row["total"]) if row else 0
 
+    def mark_reservation_in_flight(self, reservation_id: UUID) -> bool:
+        """Atomically transition PENDING -> IN_FLIGHT only if unexpired (CAS)."""
+        now_iso = datetime.now(UTC).isoformat()
+        with self._db.lock:
+            cursor = self._db.conn.execute(
+                """
+                UPDATE usage_reservations
+                SET status = 'IN_FLIGHT'
+                WHERE id = ? AND status = 'PENDING' AND expires_at > ?
+                """,
+                (str(reservation_id), now_iso),
+            )
+            self._db.conn.commit()
+            return cursor.rowcount > 0
+
+    def mark_reservation_uncertain(self, reservation_id: UUID) -> bool:
+        """Transition a PENDING/IN_FLIGHT reservation to UNCERTAIN on upstream timeout."""
+        with self._db.lock:
+            cursor = self._db.conn.execute(
+                """
+                UPDATE usage_reservations
+                SET status = 'UNCERTAIN'
+                WHERE id = ? AND status IN ('PENDING', 'IN_FLIGHT')
+                """,
+                (str(reservation_id),),
+            )
+            self._db.conn.commit()
+            return cursor.rowcount > 0
+
+    def reconcile_uncertain_usage(
+        self,
+        reservation_id: UUID,
+        *,
+        reconciliation_id: UUID,
+        model: str,
+        provider_code: str,
+        actual_tokens: int,
+        actual_cost_micro_usd: int,
+    ) -> bool:
+        """Append one verified adjustment and update counters in the same transaction."""
+        if actual_tokens < 0 or actual_cost_micro_usd < 0 or not model or not provider_code:
+            raise ValueError("Verified usage and provider identity are required.")
+        now = datetime.now(UTC).isoformat()
+        with self._db.lock:
+            self._db.conn.execute("BEGIN IMMEDIATE")
+            try:
+                row = self._db.conn.execute(
+                    """
+                    SELECT r.*, k.tenant_id, k.project_id, k.tokens_used,
+                           k.cost_used_micro_usd, k.usage_reset_at
+                    FROM usage_reservations r
+                    JOIN virtual_keys k ON k.id = r.virtual_key_id
+                    WHERE r.id = ?
+                    """,
+                    (str(reservation_id),),
+                ).fetchone()
+                if row is None or row["status"] != "SETTLED_UNCERTAIN":
+                    self._db.conn.rollback()
+                    return False
+                original = self._db.conn.execute(
+                    "SELECT created_at FROM usage_logs WHERE request_id = ? "
+                    "AND status = 'settled_uncertain'",
+                    (row["request_id"],),
+                ).fetchone()
+                if original is None:
+                    raise ValueError("Conservative settlement evidence is missing.")
+                token_delta = actual_tokens - int(row["reserved_tokens"])
+                cost_delta = actual_cost_micro_usd - int(row["reserved_micro_usd"])
+                current_epoch = row["usage_reset_at"] is None or datetime.fromisoformat(
+                    original["created_at"]
+                ) > datetime.fromisoformat(row["usage_reset_at"])
+                if current_epoch and (
+                    int(row["tokens_used"]) + token_delta < 0
+                    or int(row["cost_used_micro_usd"]) + cost_delta < 0
+                ):
+                    raise ValueError("Reconciliation would underflow authoritative counters.")
+                self._db.conn.execute(
+                    """
+                    INSERT INTO usage_logs (
+                        id, request_id, tenant_id, project_id, virtual_key_id, user_id,
+                        model, provider_code, prompt_tokens, completion_tokens,
+                        total_tokens, reserved_cost_micro_usd, actual_cost_micro_usd,
+                        price_version, status, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 0, ?,
+                              'verified_reconciliation', 'late_adjustment', ?)
+                    """,
+                    (
+                        str(reconciliation_id),
+                        row["request_id"],
+                        row["tenant_id"],
+                        row["project_id"],
+                        row["virtual_key_id"],
+                        row["user_id"],
+                        model,
+                        provider_code,
+                        token_delta,
+                        token_delta,
+                        cost_delta,
+                        now,
+                    ),
+                )
+                if current_epoch:
+                    self._db.conn.execute(
+                        "UPDATE virtual_keys SET tokens_used = tokens_used + ?, "
+                        "cost_used_micro_usd = cost_used_micro_usd + ? WHERE id = ?",
+                        (token_delta, cost_delta, row["virtual_key_id"]),
+                    )
+                self._db.conn.execute(
+                    "UPDATE usage_reservations SET status = 'RECONCILED' "
+                    "WHERE id = ? AND status = 'SETTLED_UNCERTAIN'",
+                    (str(reservation_id),),
+                )
+                self._db.conn.commit()
+                return True
+            except Exception:
+                self._db.conn.rollback()
+                raise
+
     def expire_stale_reservations(self) -> int:
         now_iso = datetime.now(UTC).isoformat()
         with self._db.lock:
             rows = self._db.conn.execute(
                 """
-                SELECT id, virtual_key_id, reserved_micro_usd, reserved_tokens
-                FROM usage_reservations
-                WHERE status = 'PENDING' AND expires_at <= ?
+                SELECT r.id, r.request_id, r.virtual_key_id, r.user_id,
+                       r.reserved_micro_usd, r.reserved_tokens, r.status,
+                       k.tenant_id, k.project_id, k.max_cost_micro_usd,
+                       k.max_tokens_budget, k.per_user_token_budget
+                FROM usage_reservations r
+                JOIN virtual_keys k ON k.id = r.virtual_key_id
+                WHERE r.status IN ('PENDING', 'IN_FLIGHT', 'UNCERTAIN') AND r.expires_at <= ?
                 """,
                 (now_iso,),
             ).fetchall()
             for row in rows:
-                self._db.conn.execute(
-                    """
-                    UPDATE virtual_keys
-                    SET reserved_cost_micro_usd = MAX(0, reserved_cost_micro_usd - ?),
-                        reserved_tokens = MAX(0, reserved_tokens - ?)
-                    WHERE id = ?
-                    """,
-                    (row["reserved_micro_usd"], row["reserved_tokens"], row["virtual_key_id"]),
-                )
-                self._db.conn.execute(
-                    "UPDATE usage_reservations SET status = 'EXPIRED' WHERE id = ?",
-                    (row["id"],),
-                )
+                if row["status"] in ("IN_FLIGHT", "UNCERTAIN"):
+                    # Every dispatched attempt retains conservative billing evidence.
+                    self._db.conn.execute(
+                        """
+                        UPDATE virtual_keys
+                        SET cost_used_micro_usd = cost_used_micro_usd + ?,
+                            tokens_used = tokens_used + ?,
+                            reserved_cost_micro_usd = MAX(0, reserved_cost_micro_usd - ?),
+                            reserved_tokens = MAX(0, reserved_tokens - ?)
+                        WHERE id = ?
+                        """,
+                        (
+                            row["reserved_micro_usd"],
+                            row["reserved_tokens"],
+                            row["reserved_micro_usd"],
+                            row["reserved_tokens"],
+                            row["virtual_key_id"],
+                        ),
+                    )
+                    self._db.conn.execute(
+                        """
+                            INSERT INTO usage_logs (
+                                id, request_id, tenant_id, project_id, virtual_key_id, user_id,
+                                model, provider_code, prompt_tokens, completion_tokens,
+                                total_tokens, reserved_cost_micro_usd, actual_cost_micro_usd,
+                                price_version, status, created_at
+                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            """,
+                        (
+                            str(uuid4()),
+                            row["request_id"],
+                            row["tenant_id"],
+                            row["project_id"],
+                            row["virtual_key_id"],
+                            row["user_id"],
+                            "unknown",
+                            "",
+                            row["reserved_tokens"],
+                            0,
+                            row["reserved_tokens"],
+                            row["reserved_micro_usd"],
+                            row["reserved_micro_usd"],
+                            "reconciled",
+                            "settled_uncertain",
+                            now_iso,
+                        ),
+                    )
+                    self._db.conn.execute(
+                        "UPDATE usage_reservations SET status = 'SETTLED_UNCERTAIN' WHERE id = ?",
+                        (row["id"],),
+                    )
+                else:
+                    self._db.conn.execute(
+                        """
+                        UPDATE virtual_keys
+                        SET reserved_cost_micro_usd = MAX(0, reserved_cost_micro_usd - ?),
+                            reserved_tokens = MAX(0, reserved_tokens - ?)
+                        WHERE id = ?
+                        """,
+                        (row["reserved_micro_usd"], row["reserved_tokens"], row["virtual_key_id"]),
+                    )
+                    self._db.conn.execute(
+                        "UPDATE usage_reservations SET status = 'EXPIRED' WHERE id = ?",
+                        (row["id"],),
+                    )
             self._db.conn.commit()
             return len(rows)
 
@@ -893,7 +1307,10 @@ class SqliteDAO:
             cursor = self._db.conn.execute(
                 """
                 DELETE FROM usage_reservations
-                WHERE status IN ('SETTLED', 'RELEASED', 'EXPIRED') AND created_at <= ?
+                WHERE status IN (
+                    'SETTLED', 'SETTLED_LATE', 'RECONCILED', 'RELEASED', 'EXPIRED'
+                )
+                  AND created_at <= ?
                 """,
                 (cutoff,),
             )
@@ -1126,3 +1543,194 @@ class SqliteDAO:
                     "SELECT * FROM audit_events ORDER BY created_at DESC"
                 ).fetchall()
             return [_row_to_audit_event(row) for row in rows]
+
+    def upsert_benchmark_result(self, record: ModelBenchmarkRecord) -> ModelBenchmarkRecord:
+        record.validate()
+        with self._db.lock:
+            self._db.conn.execute(
+                """
+                INSERT INTO model_benchmark_results (
+                    id, model_id, model_version, connection_id, task_type, complexity_level,
+                    dataset_version, evaluation_version, quality_score, confidence_lower_bound,
+                    sample_count, success_rate, schema_compliance_rate,
+                    constraint_preservation_rate, input_tokens_avg, output_tokens_avg,
+                    cost_micro_usd_avg, latency_p50_ms, latency_p95_ms, evaluated_at,
+                    expires_at, status
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT (
+                    model_id, model_version, connection_id,
+                    task_type, complexity_level, dataset_version
+                ) DO UPDATE SET
+                    evaluation_version = excluded.evaluation_version,
+                    quality_score = excluded.quality_score,
+                    confidence_lower_bound = excluded.confidence_lower_bound,
+                    sample_count = excluded.sample_count,
+                    success_rate = excluded.success_rate,
+                    schema_compliance_rate = excluded.schema_compliance_rate,
+                    constraint_preservation_rate = excluded.constraint_preservation_rate,
+                    input_tokens_avg = excluded.input_tokens_avg,
+                    output_tokens_avg = excluded.output_tokens_avg,
+                    cost_micro_usd_avg = excluded.cost_micro_usd_avg,
+                    latency_p50_ms = excluded.latency_p50_ms,
+                    latency_p95_ms = excluded.latency_p95_ms,
+                    evaluated_at = excluded.evaluated_at,
+                    expires_at = excluded.expires_at,
+                    status = excluded.status
+                """,
+                (
+                    str(record.id),
+                    record.model_id,
+                    record.model_version,
+                    record.connection_id,
+                    record.task_type,
+                    record.complexity_level,
+                    record.dataset_version,
+                    record.evaluation_version,
+                    record.quality_score,
+                    record.confidence_lower_bound,
+                    record.sample_count,
+                    record.success_rate,
+                    record.schema_compliance_rate,
+                    record.constraint_preservation_rate,
+                    record.input_tokens_avg,
+                    record.output_tokens_avg,
+                    record.cost_micro_usd_avg,
+                    record.latency_p50_ms,
+                    record.latency_p95_ms,
+                    record.evaluated_at.isoformat(),
+                    record.expires_at.isoformat(),
+                    record.status,
+                ),
+            )
+            self._db.conn.commit()
+        return record
+
+    def list_benchmark_results(
+        self, model_ids: list[str], task_type: str
+    ) -> list[ModelBenchmarkRecord]:
+        if not model_ids:
+            return []
+        placeholders = ", ".join("?" for _ in model_ids)
+        with self._db.lock:
+            rows = self._db.conn.execute(
+                f"SELECT * FROM model_benchmark_results "  # noqa: S608
+                f"WHERE model_id IN ({placeholders}) AND task_type = ?",
+                (*model_ids, task_type),
+            ).fetchall()
+            return [
+                ModelBenchmarkRecord(
+                    id=UUID(r["id"]),
+                    model_id=r["model_id"],
+                    model_version=r["model_version"],
+                    connection_id=r["connection_id"],
+                    task_type=r["task_type"],
+                    complexity_level=r["complexity_level"],
+                    dataset_version=r["dataset_version"],
+                    evaluation_version=r["evaluation_version"],
+                    quality_score=float(r["quality_score"]),
+                    confidence_lower_bound=float(r["confidence_lower_bound"]),
+                    sample_count=int(r["sample_count"]),
+                    success_rate=float(r["success_rate"]),
+                    schema_compliance_rate=float(r["schema_compliance_rate"]),
+                    constraint_preservation_rate=float(r["constraint_preservation_rate"]),
+                    input_tokens_avg=int(r["input_tokens_avg"]),
+                    output_tokens_avg=int(r["output_tokens_avg"]),
+                    cost_micro_usd_avg=int(r["cost_micro_usd_avg"]),
+                    latency_p50_ms=int(r["latency_p50_ms"]),
+                    latency_p95_ms=int(r["latency_p95_ms"]),
+                    evaluated_at=datetime.fromisoformat(r["evaluated_at"]),
+                    expires_at=datetime.fromisoformat(r["expires_at"]),
+                    status=r["status"],
+                )
+                for r in rows
+            ]
+
+    def invalidate_model_benchmarks(
+        self, model_id: str, *, model_version: str | None = None
+    ) -> int:
+        with self._db.lock:
+            if model_version is None:
+                cur = self._db.conn.execute(
+                    "UPDATE model_benchmark_results SET status = 'INVALIDATED' WHERE model_id = ?",
+                    (model_id,),
+                )
+            else:
+                cur = self._db.conn.execute(
+                    "UPDATE model_benchmark_results SET status = 'INVALIDATED' "
+                    "WHERE model_id = ? AND model_version = ?",
+                    (model_id, model_version),
+                )
+            self._db.conn.commit()
+            return cur.rowcount
+
+    def get_policy_scope(self, scope_type: str, scope_id: str) -> PolicyScopeRecord | None:
+        with self._db.lock:
+            row = self._db.conn.execute(
+                "SELECT * FROM policy_scopes WHERE scope_type = ? AND scope_id = ?",
+                (scope_type, scope_id),
+            ).fetchone()
+            if row is None:
+                return None
+            return PolicyScopeRecord(
+                scope_type=row["scope_type"],
+                scope_id=row["scope_id"],
+                allowed_models=tuple(json.loads(row["allowed_models"]))
+                if row["allowed_models"] is not None
+                else None,
+                allowed_providers=tuple(json.loads(row["allowed_providers"]))
+                if row["allowed_providers"] is not None
+                else None,
+                allowed_routing_profiles=tuple(json.loads(row["allowed_routing_profiles"]))
+                if row["allowed_routing_profiles"] is not None
+                else None,
+                max_input_tokens=row["max_input_tokens"],
+                max_output_tokens=row["max_output_tokens"],
+                max_cost_micro_usd=row["max_cost_micro_usd"],
+                force_prompt_policy=row["force_prompt_policy"],
+                allow_caching=bool(row["allow_caching"]),
+                updated_at=datetime.fromisoformat(row["updated_at"]),
+            )
+
+    def upsert_policy_scope(self, record: PolicyScopeRecord) -> PolicyScopeRecord:
+        now = record.updated_at or datetime.now(UTC)
+        with self._db.lock:
+            self._db.conn.execute(
+                """
+                INSERT INTO policy_scopes (
+                    scope_type, scope_id, allowed_models, allowed_providers,
+                    allowed_routing_profiles, max_input_tokens, max_output_tokens,
+                    max_cost_micro_usd, force_prompt_policy, allow_caching, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT (scope_type, scope_id) DO UPDATE SET
+                    allowed_models = excluded.allowed_models,
+                    allowed_providers = excluded.allowed_providers,
+                    allowed_routing_profiles = excluded.allowed_routing_profiles,
+                    max_input_tokens = excluded.max_input_tokens,
+                    max_output_tokens = excluded.max_output_tokens,
+                    max_cost_micro_usd = excluded.max_cost_micro_usd,
+                    force_prompt_policy = excluded.force_prompt_policy,
+                    allow_caching = excluded.allow_caching,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    record.scope_type,
+                    record.scope_id,
+                    json.dumps(list(record.allowed_models))
+                    if record.allowed_models is not None
+                    else None,
+                    json.dumps(list(record.allowed_providers))
+                    if record.allowed_providers is not None
+                    else None,
+                    json.dumps(list(record.allowed_routing_profiles))
+                    if record.allowed_routing_profiles is not None
+                    else None,
+                    record.max_input_tokens,
+                    record.max_output_tokens,
+                    record.max_cost_micro_usd,
+                    record.force_prompt_policy,
+                    int(record.allow_caching),
+                    now.isoformat(),
+                ),
+            )
+            self._db.conn.commit()
+        return record

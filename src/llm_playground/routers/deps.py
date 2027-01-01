@@ -6,14 +6,21 @@ from fastapi import Depends
 
 from llm_playground.config import get_settings
 from llm_playground.dao.base import ConnectionDAO
+from llm_playground.dao.postgres_dao import PostgresDAO
 from llm_playground.dao.sqlite_dao import SqliteDAO
 from llm_playground.db.database import Database
+from llm_playground.db.postgres import PostgresDatabase
 from llm_playground.helpers.auth import RequestPrincipal, get_management_principal
 from llm_playground.helpers.circuit_breaker import ProviderCircuitBreaker
 from llm_playground.helpers.concurrency import ConcurrencyLimiter
+from llm_playground.helpers.fair_scheduler import (
+    WeightedDeficitScheduler,
+    WorkloadIsolationGuard,
+)
 from llm_playground.helpers.observability import ObservabilityManager
 from llm_playground.helpers.rate_limiter import TokenBucketLimiter
 from llm_playground.helpers.redis_state import (
+    HierarchicalRedisRateLimiter,
     RedisCircuitBreaker,
     RedisConcurrencyLimiter,
     RedisTokenBucketLimiter,
@@ -34,8 +41,28 @@ def get_database() -> Database:
 
 
 @lru_cache
+def get_postgres_database() -> PostgresDatabase:
+    """Return singleton pooled PostgreSQL database instance."""
+    settings = get_settings()
+    if settings.database_url is None:
+        raise RuntimeError("DATABASE_URL must be configured for PostgreSQL.")
+    return PostgresDatabase(
+        settings.database_url,
+        pool_size=settings.pg_pool_size,
+        max_overflow=settings.pg_max_overflow,
+        pool_timeout=settings.pg_pool_timeout_seconds,
+        statement_timeout_ms=settings.pg_statement_timeout_ms,
+        lock_timeout_ms=settings.pg_lock_timeout_ms,
+        auto_create_schema=(settings.environment != "production"),
+    )
+
+
+@lru_cache
 def get_dao() -> ConnectionDAO:
-    """Return singleton SqliteDAO."""
+    """Select PostgresDAO when DATABASE_URL is configured, else SqliteDAO."""
+    settings = get_settings()
+    if settings.database_url:
+        return PostgresDAO(get_postgres_database())
     return SqliteDAO(get_database())
 
 
@@ -92,6 +119,27 @@ def get_circuit_breaker() -> ProviderCircuitBreaker | RedisCircuitBreaker:
 
 
 @lru_cache
+def get_fair_scheduler() -> WeightedDeficitScheduler:
+    """Return singleton WeightedDeficitScheduler for tenant-fair admission."""
+    return WeightedDeficitScheduler()
+
+
+@lru_cache
+def get_workload_guard() -> WorkloadIsolationGuard:
+    """Return singleton WorkloadIsolationGuard isolating chat/stream/embeddings/probes."""
+    return WorkloadIsolationGuard()
+
+
+@lru_cache
+def get_hierarchical_limiter() -> HierarchicalRedisRateLimiter | None:
+    """Return HierarchicalRedisRateLimiter when Redis is configured."""
+    client = get_redis_client()
+    if client is not None:
+        return HierarchicalRedisRateLimiter(client)
+    return None
+
+
+@lru_cache
 def get_observability() -> ObservabilityManager:
     """Return singleton ObservabilityManager (OTel + Langfuse + JSON logging)."""
     return ObservabilityManager(get_settings())
@@ -131,6 +179,8 @@ def get_inference_service() -> InferenceService:
 
 DaoDep = Annotated[ConnectionDAO, Depends(get_dao)]
 ConcurrencyDep = Annotated[ConcurrencyLimiter, Depends(get_concurrency_limiter)]
+FairSchedulerDep = Annotated[WeightedDeficitScheduler, Depends(get_fair_scheduler)]
+WorkloadGuardDep = Annotated[WorkloadIsolationGuard, Depends(get_workload_guard)]
 ObservabilityDep = Annotated[ObservabilityManager, Depends(get_observability)]
 ManagementPrincipalDep = Annotated[RequestPrincipal, Depends(get_management_principal)]
 ConnectionServiceDep = Annotated[ConnectionService, Depends(get_connection_service)]

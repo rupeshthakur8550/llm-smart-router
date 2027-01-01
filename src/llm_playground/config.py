@@ -44,8 +44,25 @@ class Settings(BaseSettings):
     trust_user_id_header: bool = True
     allow_private_base_urls: bool = True
     request_timeout_seconds: float = 15.0
+    stream_timeout_seconds: float = 120.0
+    stream_idle_timeout_seconds: float = 30.0
+    model_verification_ttl_seconds: int = 86_400
     database_path: str = str(PROJECT_ROOT / "llm_playground.db")
+    database_url: str | None = None
+    pg_pool_size: int = 20
+    pg_max_overflow: int = 12
+    gateway_workers: int = 1
+    gateway_replicas: int = 1
+    pg_headroom_connections: int = 20
+    pg_pool_timeout_seconds: float = 5.0
+    pg_statement_timeout_ms: int = 5000
+    pg_lock_timeout_ms: int = 2000
+    db_thread_pool_limit: int = 32
     redis_url: str | None = None
+    global_rpm_limit: int = 2000
+    tenant_rpm_limit: int = 1000
+    connection_rpm_limit: int = 600
+    model_rpm_limit: int = 600
     require_virtual_key: bool = False
 
     log_level: str = "INFO"
@@ -79,6 +96,20 @@ class Settings(BaseSettings):
             missing.append("TRUST_USER_ID_HEADER=false")
         if self.allow_private_base_urls:
             missing.append("ALLOW_PRIVATE_BASE_URLS=false")
+        if not self.database_url or not self.database_url.startswith(
+            ("postgresql://", "postgresql+psycopg://", "postgres://")
+        ):
+            missing.append("DATABASE_URL (PostgreSQL)")
+        if not self.redis_url:
+            missing.append("REDIS_URL")
+        if (
+            self.pg_pool_size < 1
+            or self.pg_max_overflow < 0
+            or self.gateway_workers < 1
+            or self.gateway_replicas < 1
+            or self.pg_headroom_connections < 1
+        ):
+            missing.append("positive PostgreSQL pool and deployment connection settings")
         if missing:
             raise ValueError("Production configuration requires: " + ", ".join(missing))
         return self

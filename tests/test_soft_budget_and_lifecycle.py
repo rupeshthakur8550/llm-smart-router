@@ -14,10 +14,11 @@ from llm_playground.api.base import (
     BaseLLMProvider,
     ChatCompletionResult,
     DiscoveredModel,
+    EmbeddingResult,
     ProviderError,
 )
 from llm_playground.config import Settings
-from llm_playground.dao.base import ConnectionRecord
+from llm_playground.dao.base import CapabilityVerificationRecord, ConnectionRecord
 from llm_playground.dao.sqlite_dao import SqliteDAO
 from llm_playground.db.database import Database
 from llm_playground.helpers.concurrency import ConcurrencyLimiter
@@ -43,6 +44,7 @@ class _Adapter(BaseLLMProvider):
         self.block: asyncio.Event | None = None
         self.started = asyncio.Event()
         self.stream_fail = False
+        self.embedding_fail = False
 
     async def validate_connection(self) -> tuple[bool, str]:
         return True, "ok"
@@ -69,6 +71,17 @@ class _Adapter(BaseLLMProvider):
         if self.stream_fail:
             raise ProviderError("boom", status_code=503, code="UPSTREAM_UNAVAILABLE")
         yield "done"
+
+    async def create_embeddings(self, *, model, inputs):  # type: ignore[no-untyped-def]
+        self.calls += 1
+        if self.embedding_fail:
+            raise ProviderError("timeout", status_code=504, code="UPSTREAM_UNAVAILABLE")
+        return EmbeddingResult(
+            model=model,
+            embeddings=[[0.1, 0.2] for _ in inputs],
+            prompt_tokens=3,
+            total_tokens=3,
+        )
 
 
 @pytest.fixture
@@ -145,7 +158,7 @@ def test_reset_also_clears_per_user_budget(env: tuple[TestClient, SqliteDAO, _Ad
     assert _chat(client, raw_key, user="bob").status_code == 200
 
 
-def test_client_disconnect_releases_reservation(
+def test_client_disconnect_preserves_uncertain_reservation(
     env: tuple[TestClient, SqliteDAO, _Adapter],
 ) -> None:
     client, dao, adapter = env
@@ -171,7 +184,12 @@ def test_client_disconnect_releases_reservation(
     asyncio.run(_disconnect_mid_request())
     key = dao.get_virtual_key(__import__("uuid").UUID(key_id))
     assert key is not None
-    assert key.reserved_tokens == 0
+    assert key.reserved_tokens > 0
+    row = dao._db.conn.execute(
+        "SELECT status FROM usage_reservations WHERE virtual_key_id = ?",
+        (key_id,),
+    ).fetchone()
+    assert row is not None and row["status"] == "UNCERTAIN"
 
 
 def test_settling_an_expired_reservation_does_not_free_others(tmp_path: Path) -> None:
@@ -206,7 +224,7 @@ def test_settling_an_expired_reservation_does_not_free_others(tmp_path: Path) ->
     assert key.tokens_used == 10
 
 
-def test_stream_provider_error_emits_event_and_is_logged_as_error(
+def test_stream_provider_error_emits_event_and_preserves_uncertain_billing(
     env: tuple[TestClient, SqliteDAO, _Adapter],
 ) -> None:
     client, dao, adapter = env
@@ -217,8 +235,87 @@ def test_stream_provider_error_emits_event_and_is_logged_as_error(
     assert "UPSTREAM_UNAVAILABLE" in resp.text
     assert "[DONE]" not in resp.text
     logs = dao.list_usage_logs(__import__("uuid").UUID(key_id))
-    assert [log.status for log in logs] == ["error"]
-    assert logs[0].provider_code == "openai"
+    assert logs == []
+    row = dao._db.conn.execute(
+        "SELECT status FROM usage_reservations WHERE virtual_key_id = ?",
+        (key_id,),
+    ).fetchone()
+    assert row is not None and row["status"] == "UNCERTAIN"
+
+
+def test_stream_estimates_generated_content_without_sse_framing(
+    env: tuple[TestClient, SqliteDAO, _Adapter],
+) -> None:
+    client, dao, _ = env
+    raw_key, key_id = _key(client, max_tokens_budget=1000)
+    response = _chat(client, raw_key, stream=True)
+    assert response.status_code == 200
+    assert response.headers["X-Usage-Source"] == "tokenizer_estimated"
+    logs = dao.list_usage_logs(__import__("uuid").UUID(key_id))
+    assert len(logs) == 1
+    assert logs[0].completion_tokens == len("partial done") // 4
+
+
+def test_embedding_failure_after_dispatch_preserves_unknown_billing(
+    env: tuple[TestClient, SqliteDAO, _Adapter],
+) -> None:
+    client, dao, adapter = env
+    raw_key, key_id = _key(client, max_tokens_budget=1000)
+    now = datetime.now(UTC)
+    conn = ConnectionRecord(
+        id=uuid4(),
+        provider_code="openai",
+        connection_name="embedding",
+        base_url="https://api.example.com/v1",
+        encrypted_api_key="test",
+        masked_api_key="test",
+        additional_config={},
+        connection_status="connected",
+        last_verified_at=now,
+        created_at=now,
+        updated_at=now,
+    )
+    dao.add_connection(conn)
+    dao.upsert_models(
+        conn,
+        [
+            DiscoveredModel(
+                model_id="text-embedding-3-small",
+                display_name="text-embedding-3-small",
+                model_type="embedding",
+                capabilities={"embeddings": True},
+            )
+        ],
+    )
+    dao.update_model_access_status(conn.id, "text-embedding-3-small", "VERIFIED")
+    dao.upsert_capability_verification(
+        CapabilityVerificationRecord(
+            id=uuid4(),
+            connection_id=conn.id,
+            connection_version=conn.connection_version,
+            model_id="text-embedding-3-small",
+            capability="embeddings",
+            status="VERIFIED",
+            verified_at=now,
+            expires_at=None,
+        )
+    )
+    service = app.dependency_overrides[get_inference_service]()
+    service._connection_service.get_adapter_for_record = lambda _: adapter
+    adapter.embedding_fail = True
+    response = client.post(
+        "/v1/embeddings",
+        headers={"Authorization": f"Bearer {raw_key}"},
+        json={"model": "text-embedding-3-small", "input": "hello"},
+    )
+    assert response.status_code == 504, response.text
+    assert adapter.calls == 1
+    key = dao.get_virtual_key(__import__("uuid").UUID(key_id))
+    assert key is not None and key.reserved_tokens > 0
+    status = dao._db.conn.execute(
+        "SELECT status FROM usage_reservations WHERE virtual_key_id = ?", (key_id,)
+    ).fetchone()
+    assert status is not None and status["status"] == "UNCERTAIN"
 
 
 def test_explicit_unknown_model_is_404_not_sent_to_first_connection(

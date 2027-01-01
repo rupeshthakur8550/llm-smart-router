@@ -23,9 +23,25 @@ _MODEL_PRICING: dict[str, ModelPrice] = {
     "claude-opus-4": ModelPrice(
         input_micro_per_million=15_000_000, output_micro_per_million=75_000_000
     ),
+    "text-embedding-3-small": ModelPrice(
+        input_micro_per_million=20_000, output_micro_per_million=0
+    ),
+    "text-embedding-3-large": ModelPrice(
+        input_micro_per_million=130_000, output_micro_per_million=0
+    ),
 }
 
 _FALLBACK_PRICE = ModelPrice(input_micro_per_million=2_000_000, output_micro_per_million=2_000_000)
+
+
+def has_known_pricing(model_id: str) -> bool:
+    """Return True if the model has explicit or tier-hint pricing (not generic fallback)."""
+    lowered = model_id.lower()
+    if lowered in _MODEL_PRICING:
+        return True
+    if any(prefix in lowered for prefix in _MODEL_PRICING):
+        return True
+    return any(h in lowered for h in ("opus", "o1", "o3"))
 
 
 def get_model_price(model_id: str) -> ModelPrice:

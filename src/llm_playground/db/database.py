@@ -53,6 +53,7 @@ CREATE TABLE IF NOT EXISTS llm_connections (
     masked_api_key TEXT NOT NULL DEFAULT '',
     additional_config TEXT NOT NULL DEFAULT '{}',
     connection_status TEXT NOT NULL DEFAULT 'unverified',
+    connection_version INTEGER NOT NULL DEFAULT 1,
     last_verified_at TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
@@ -76,6 +77,22 @@ CREATE TABLE IF NOT EXISTS llm_models (
     last_tested_at TEXT,
     last_synced_at TEXT NOT NULL,
     UNIQUE (connection_id, model_id),
+    FOREIGN KEY (connection_id) REFERENCES llm_connections (id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS model_capability_verifications (
+    id TEXT PRIMARY KEY,
+    connection_id TEXT NOT NULL,
+    connection_version INTEGER NOT NULL DEFAULT 1,
+    model_id TEXT NOT NULL,
+    capability TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'UNVERIFIED',
+    verified_at TEXT,
+    expires_at TEXT,
+    probe_version TEXT NOT NULL DEFAULT 'v1',
+    latency_ms INTEGER,
+    failure_code TEXT,
+    UNIQUE (connection_id, model_id, capability),
     FOREIGN KEY (connection_id) REFERENCES llm_connections (id) ON DELETE CASCADE
 );
 
@@ -174,6 +191,47 @@ CREATE TABLE IF NOT EXISTS audit_events (
     request_id TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS model_benchmark_results (
+    id TEXT PRIMARY KEY,
+    model_id TEXT NOT NULL,
+    model_version TEXT NOT NULL DEFAULT 'v1',
+    connection_id TEXT NOT NULL DEFAULT '',
+    task_type TEXT NOT NULL,
+    complexity_level TEXT NOT NULL DEFAULT 'medium',
+    dataset_version TEXT NOT NULL,
+    evaluation_version TEXT NOT NULL,
+    quality_score REAL NOT NULL,
+    confidence_lower_bound REAL NOT NULL,
+    sample_count INTEGER NOT NULL,
+    success_rate REAL NOT NULL DEFAULT 1.0,
+    schema_compliance_rate REAL NOT NULL DEFAULT 1.0,
+    constraint_preservation_rate REAL NOT NULL DEFAULT 1.0,
+    input_tokens_avg INTEGER NOT NULL DEFAULT 0,
+    output_tokens_avg INTEGER NOT NULL DEFAULT 0,
+    cost_micro_usd_avg INTEGER NOT NULL DEFAULT 0,
+    latency_p50_ms INTEGER NOT NULL DEFAULT 0,
+    latency_p95_ms INTEGER NOT NULL DEFAULT 0,
+    evaluated_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'ACTIVE',
+    UNIQUE (model_id, model_version, connection_id, task_type, complexity_level, dataset_version)
+);
+
+CREATE TABLE IF NOT EXISTS policy_scopes (
+    scope_type TEXT NOT NULL,
+    scope_id TEXT NOT NULL,
+    allowed_models TEXT,
+    allowed_providers TEXT,
+    allowed_routing_profiles TEXT,
+    max_input_tokens INTEGER,
+    max_output_tokens INTEGER,
+    max_cost_micro_usd INTEGER,
+    force_prompt_policy TEXT,
+    allow_caching INTEGER NOT NULL DEFAULT 1,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (scope_type, scope_id)
+);
 """
 
 
@@ -206,6 +264,12 @@ class Database:
         columns = {row["name"] for row in self.conn.execute("PRAGMA table_info(virtual_keys)")}
         if "usage_reset_at" not in columns:
             self.conn.execute("ALTER TABLE virtual_keys ADD COLUMN usage_reset_at TEXT")
+        conn_cols = {row["name"] for row in self.conn.execute("PRAGMA table_info(llm_connections)")}
+        if "connection_version" not in conn_cols:
+            self.conn.execute(
+                "ALTER TABLE llm_connections "
+                "ADD COLUMN connection_version INTEGER NOT NULL DEFAULT 1"
+            )
 
     def _seed_defaults(self) -> None:
         now = datetime.now(UTC).isoformat()

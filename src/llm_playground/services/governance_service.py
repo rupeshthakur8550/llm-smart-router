@@ -18,6 +18,7 @@ from llm_playground.helpers.pricing import (
     PRICE_VERSION,
     calculate_cost_micro_usd,
     get_model_price,
+    has_known_pricing,
 )
 from llm_playground.helpers.rate_limiter import TokenBucketLimiter
 from llm_playground.helpers.security import generate_virtual_key, hash_virtual_key
@@ -451,6 +452,7 @@ class GovernanceService:
         bucket_cost: float = 1.0,
         reserve_micro_usd: int | None = None,
         reserve_tokens: int | None = None,
+        request_id: str | None = None,
     ) -> tuple[UUID | None, int, int]:
         """Enforce post-route model policy, token bounds, RPM/TPM, and atomic reservation."""
         if record.allowed_models and resolved_model not in record.allowed_models:
@@ -501,6 +503,7 @@ class GovernanceService:
             max_output_tokens=max_output_tokens,
             reserve_micro_usd=reserve_micro_usd,
             reserve_tokens=reserve_tokens,
+            request_id=request_id,
         )
         try:
             self._consume_rate_limits(
@@ -579,39 +582,40 @@ class GovernanceService:
         max_output_tokens: int | None,
         reserve_micro_usd: int | None,
         reserve_tokens: int | None,
+        request_id: str | None = None,
     ) -> tuple[UUID | None, int, int]:
+        res_micro = (
+            reserve_micro_usd
+            if reserve_micro_usd is not None
+            else estimate_max_cost_micro_usd(
+                model=resolved_model,
+                input_tokens=input_tokens,
+                max_output_tokens=max_output_tokens,
+            )
+        )
         if (
-            record.max_cost_micro_usd is None
-            and record.max_tokens_budget is None
-            and record.per_user_token_budget is None
+            record.max_cost_micro_usd is not None
+            and reserve_micro_usd is None
+            and not has_known_pricing(resolved_model)
         ):
-            return None, 0, 0
-
-        res_micro = 0
-        if record.max_cost_micro_usd is not None:
-            res_micro = (
-                reserve_micro_usd
-                if reserve_micro_usd is not None
-                else estimate_max_cost_micro_usd(
-                    model=resolved_model,
-                    input_tokens=input_tokens,
-                    max_output_tokens=max_output_tokens,
-                )
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    f"Model '{resolved_model}' has no known pricing for a USD-budgeted virtual key."
+                ),
             )
-        res_tokens = 0
-        if record.max_tokens_budget is not None or record.per_user_token_budget is not None:
-            res_tokens = (
-                reserve_tokens
-                if reserve_tokens is not None
-                else input_tokens + (max_output_tokens or 1)
-            )
+        res_tokens = (
+            reserve_tokens
+            if reserve_tokens is not None
+            else input_tokens + (max_output_tokens or 1)
+        )
 
         res_id = self._dao.reserve_budget(
             record.id,
             res_micro,
             reserve_tokens=res_tokens,
             user_id=user_id,
-            request_id=get_current_request_id(),
+            request_id=request_id or get_current_request_id(),
         )
         if res_id is None:
             # Budget has <= 10% left and another request (whoever reserved first) is
@@ -702,13 +706,45 @@ class GovernanceService:
         reserved_tokens: int = 0,
         reservation_id: UUID | None = None,
     ) -> None:
-        if reserved_micro_usd > 0 or reserved_tokens > 0:
+        if reservation_id is not None:
             self._dao.release_reservation(
                 key_id,
                 reserved_micro_usd,
                 reserve_tokens=reserved_tokens,
                 reservation_id=reservation_id,
             )
+
+    def mark_reservation_in_flight(self, reservation_id: UUID | None) -> bool:
+        """Mark a reservation IN_FLIGHT immediately before dispatching to an upstream provider."""
+        if reservation_id is None:
+            return False
+        return self._dao.mark_reservation_in_flight(reservation_id)
+
+    def mark_reservation_uncertain(self, reservation_id: UUID | None) -> bool:
+        """Mark a reservation UNCERTAIN on timeout so held budget is not freed prematurely."""
+        if reservation_id is None:
+            return False
+        return self._dao.mark_reservation_uncertain(reservation_id)
+
+    def reconcile_verified_usage(
+        self,
+        reservation_id: UUID,
+        *,
+        reconciliation_id: UUID,
+        model: str,
+        provider_code: str,
+        actual_tokens: int,
+        actual_cost_micro_usd: int,
+    ) -> bool:
+        """Apply trusted provider billing evidence once; never infer it from an HTTP error."""
+        return self._dao.reconcile_uncertain_usage(
+            reservation_id,
+            reconciliation_id=reconciliation_id,
+            model=model,
+            provider_code=provider_code,
+            actual_tokens=actual_tokens,
+            actual_cost_micro_usd=actual_cost_micro_usd,
+        )
 
     def _require_key(self, key_id: UUID, *, tenant_id: str | None = None) -> VirtualKeyRecord:
         record = self._dao.get_virtual_key(key_id, tenant_id=tenant_id)
