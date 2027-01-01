@@ -19,3 +19,6 @@ graphify-out
 !README.md
 Makefile
 .pre-commit-config.yaml
+
+dashboard/node_modules
+dashboard/dist

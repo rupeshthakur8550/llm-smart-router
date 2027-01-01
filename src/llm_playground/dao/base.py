@@ -377,6 +377,12 @@ class ConnectionDAO(Protocol):
     def reset_usage(self, key_id: UUID, *, tenant_id: str | None = None) -> bool: ...
     def get_user_tokens_used(self, key_id: UUID, user_id: str) -> int: ...
     def list_usage_logs(self, key_id: UUID) -> list[UsageLogRecord]: ...
+    def list_usage_logs_filtered(
+        self, *, tenant_id: str | None = None, limit: int = 500
+    ) -> list[UsageLogRecord]: ...
+    def list_reservation_summaries(
+        self, *, tenant_id: str | None = None, limit: int = 200
+    ) -> list[dict[str, object]]: ...
 
     def create_revocation_request(
         self, record: RevocationRequestRecord
@@ -780,6 +786,18 @@ class InMemoryDAO:
 
     def list_usage_logs(self, key_id: UUID) -> list[UsageLogRecord]:
         return [log for log in self.usage_logs if log.virtual_key_id == key_id]
+
+    def list_usage_logs_filtered(
+        self, *, tenant_id: str | None = None, limit: int = 500
+    ) -> list[UsageLogRecord]:
+        logs = [log for log in self.usage_logs if tenant_id is None or log.tenant_id == tenant_id]
+        logs.sort(key=lambda r: r.created_at, reverse=True)
+        return logs[: max(1, min(limit, 2000))]
+
+    def list_reservation_summaries(
+        self, *, tenant_id: str | None = None, limit: int = 200
+    ) -> list[dict[str, object]]:
+        return []
 
     def create_revocation_request(self, record: RevocationRequestRecord) -> RevocationRequestRecord:
         self.revocation_requests[record.id] = record

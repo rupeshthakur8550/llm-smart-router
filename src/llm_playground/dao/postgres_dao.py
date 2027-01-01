@@ -1555,6 +1555,75 @@ class PostgresDAO:
             )
         return [_row_to_usage_log(r) for r in rows]
 
+    def list_usage_logs_filtered(
+        self, *, tenant_id: str | None = None, limit: int = 500
+    ) -> list[UsageLogRecord]:
+        capped = max(1, min(limit, 2000))
+        with self._db.engine.connect() as conn:
+            if tenant_id is not None:
+                rows = (
+                    conn.execute(
+                        text(
+                            "SELECT * FROM usage_logs WHERE tenant_id = :tid "
+                            "ORDER BY created_at DESC LIMIT :lim"
+                        ),
+                        {"tid": tenant_id, "lim": capped},
+                    )
+                    .mappings()
+                    .fetchall()
+                )
+            else:
+                rows = (
+                    conn.execute(
+                        text("SELECT * FROM usage_logs ORDER BY created_at DESC LIMIT :lim"),
+                        {"lim": capped},
+                    )
+                    .mappings()
+                    .fetchall()
+                )
+        return [_row_to_usage_log(r) for r in rows]
+
+    def list_reservation_summaries(
+        self, *, tenant_id: str | None = None, limit: int = 200
+    ) -> list[dict[str, object]]:
+        capped = max(1, min(limit, 1000))
+        with self._db.engine.connect() as conn:
+            if tenant_id is not None:
+                rows = (
+                    conn.execute(
+                        text(
+                            "SELECT r.id, r.request_id, r.virtual_key_id, r.user_id, "
+                            "r.reserved_micro_usd, r.reserved_tokens, r.status, "
+                            "r.created_at, r.expires_at, vk.tenant_id, "
+                            "vk.project_id, vk.key_prefix "
+                            "FROM usage_reservations r "
+                            "JOIN virtual_keys vk ON vk.id = r.virtual_key_id "
+                            "WHERE vk.tenant_id = :tid ORDER BY r.created_at DESC LIMIT :lim"
+                        ),
+                        {"tid": tenant_id, "lim": capped},
+                    )
+                    .mappings()
+                    .fetchall()
+                )
+            else:
+                rows = (
+                    conn.execute(
+                        text(
+                            "SELECT r.id, r.request_id, r.virtual_key_id, r.user_id, "
+                            "r.reserved_micro_usd, r.reserved_tokens, r.status, "
+                            "r.created_at, r.expires_at, vk.tenant_id, "
+                            "vk.project_id, vk.key_prefix "
+                            "FROM usage_reservations r "
+                            "JOIN virtual_keys vk ON vk.id = r.virtual_key_id "
+                            "ORDER BY r.created_at DESC LIMIT :lim"
+                        ),
+                        {"lim": capped},
+                    )
+                    .mappings()
+                    .fetchall()
+                )
+        return [dict(r) for r in rows]
+
     def create_revocation_request(self, record: RevocationRequestRecord) -> RevocationRequestRecord:
         with self._db.engine.begin() as conn:
             conn.execute(

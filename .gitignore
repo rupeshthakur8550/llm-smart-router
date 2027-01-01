@@ -211,3 +211,6 @@ __marimo__/
 .agents/
 AGENTS.md
 graphify-out/
+
+dashboard/node_modules/
+dashboard/dist/

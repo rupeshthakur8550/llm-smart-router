@@ -1,3 +1,10 @@
+FROM node:22-alpine AS dashboard-builder
+WORKDIR /dashboard
+COPY dashboard/package.json dashboard/package-lock.json ./
+RUN npm ci
+COPY dashboard/ ./
+RUN npm run build
+
 FROM python:3.12-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -15,6 +22,7 @@ COPY src ./src
 COPY alembic.ini ./
 COPY migrations ./migrations
 COPY docker-entrypoint.sh ./
+COPY --from=dashboard-builder /dashboard/dist ./dashboard_dist
 
 RUN uv sync --frozen --no-dev \
     && mkdir -p /data \
