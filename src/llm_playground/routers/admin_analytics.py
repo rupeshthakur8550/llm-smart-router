@@ -445,7 +445,11 @@ def simulate_routing(
     eff_tenant = _resolve_tenant_scope(principal, body.tenant_id)
     intent = classify_query_intent([{"role": "user", "content": body.prompt}])
 
-    connections = {c.id: c for c in dao.list_connections(tenant_id=eff_tenant) if c.is_enabled}
+    connections = {
+        c.id: c
+        for c in dao.list_connections(tenant_id=eff_tenant)
+        if c.connection_status == "connected"
+    }
     models = dao.list_models(tenant_id=eff_tenant)
     candidates: list[dict[str, Any]] = []
     for m in models:
@@ -456,7 +460,7 @@ def simulate_routing(
             {
                 "model_id": m.model_id,
                 "provider_code": conn.provider_code,
-                "connection_name": conn.name,
+                "connection_name": conn.connection_name,
                 "tier": infer_model_tier(m.model_id),
                 "verified": m.access_status == "VERIFIED",
                 "matches_tier": infer_model_tier(m.model_id) == intent.tier,

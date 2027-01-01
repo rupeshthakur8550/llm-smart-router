@@ -1,1 +1,1 @@
-{"root":["./src/app.tsx","./src/api.ts","./src/main.tsx","./src/types.ts","./src/components/callersview.tsx","./src/components/opsviews.tsx","./src/components/overviewview.tsx","./src/components/routinglabview.tsx","./src/components/tracesview.tsx"],"version":"5.8.3"}
+{"root":["./src/app.tsx","./src/api.ts","./src/main.tsx","./src/theme.tsx","./src/types.ts","./src/components/callersview.tsx","./src/components/opsviews.tsx","./src/components/overviewview.tsx","./src/components/routinglabview.tsx","./src/components/tracesview.tsx","./src/components/ui.tsx"],"version":"5.8.3"}

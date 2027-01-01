@@ -1,3 +1,6 @@
+import * as Tabs from "@radix-ui/react-tabs";
+import { Badge, Card, SpotlightCard } from "./ui";
+
 export function BillingView({
   billing
 }: {
@@ -10,56 +13,69 @@ export function BillingView({
     <div className="space-y-6">
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
         {billing.summary.length === 0 ? (
-          <div className="col-span-full rounded-xl border border-slate-800 bg-slate-900/70 p-6 text-center text-sm text-slate-500">
+          <Card className="col-span-full p-6 text-center text-sm text-[var(--text-muted)]">
             No active or historical reservations recorded yet.
-          </div>
+          </Card>
         ) : (
           billing.summary.map((s) => (
-            <div key={s.status} className="rounded-xl border border-slate-800 bg-slate-900/70 p-4">
-              <div className="text-xs font-medium text-slate-400">{s.status}</div>
-              <div className="mt-1 text-2xl font-semibold text-slate-100">{s.count}</div>
-              <div className="mt-1 text-xs text-sky-400">${s.reserved_usd.toFixed(6)} reserved</div>
-            </div>
+            <SpotlightCard key={s.status} className="p-4">
+              <div className="text-xs font-medium text-[var(--text-muted)]">{s.status}</div>
+              <div className="mt-1.5 text-2xl font-semibold text-[var(--text-primary)]">
+                {s.count}
+              </div>
+              <div className="mt-1 font-mono text-xs text-[var(--accent-primary)]">
+                ${s.reserved_usd.toFixed(6)} reserved
+              </div>
+            </SpotlightCard>
           ))
         )}
       </div>
 
-      <div className="overflow-x-auto rounded-xl border border-slate-800 bg-slate-900/70">
-        <table className="w-full text-left text-xs">
-          <thead className="border-b border-slate-800 bg-slate-950/60 text-slate-400">
-            <tr>
-              <th className="px-4 py-3 font-medium">Request ID</th>
-              <th className="px-4 py-3 font-medium">Tenant / Project</th>
-              <th className="px-4 py-3 font-medium">Caller</th>
-              <th className="px-4 py-3 font-medium">Reserved USD</th>
-              <th className="px-4 py-3 font-medium">Tokens</th>
-              <th className="px-4 py-3 font-medium">Status</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-slate-800/70">
-            {billing.reservations.map((r, idx) => (
-              <tr key={`${String(r.id ?? idx)}`} className="hover:bg-slate-800/30">
-                <td className="px-4 py-3 font-mono text-[11px] text-sky-300">
-                  {String(r.request_id ?? r.id ?? "")}
-                </td>
-                <td className="px-4 py-3 text-slate-300">
-                  {String(r.tenant_id ?? "default")} / {String(r.project_id ?? "default")}
-                </td>
-                <td className="px-4 py-3 text-slate-200">{String(r.user_id ?? "anonymous")}</td>
-                <td className="px-4 py-3 text-slate-100">
-                  ${Number(r.reserved_usd ?? 0).toFixed(6)}
-                </td>
-                <td className="px-4 py-3 text-slate-300">{String(r.reserved_tokens ?? 0)}</td>
-                <td className="px-4 py-3">
-                  <span className="rounded-full bg-slate-800 px-2 py-0.5 text-[11px] text-slate-200">
-                    {String(r.status ?? "UNKNOWN")}
-                  </span>
-                </td>
+      <Card className="overflow-hidden">
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-xs">
+            <thead className="border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-muted)]">
+              <tr>
+                <th className="px-4 py-3 font-medium">Request ID</th>
+                <th className="px-4 py-3 font-medium">Tenant / Project</th>
+                <th className="px-4 py-3 font-medium">Caller</th>
+                <th className="px-4 py-3 font-medium">Reserved USD</th>
+                <th className="px-4 py-3 font-medium">Tokens</th>
+                <th className="px-4 py-3 font-medium">Status</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
+            </thead>
+            <tbody className="divide-y divide-[var(--border-subtle)]">
+              {billing.reservations.map((r, idx) => (
+                <tr
+                  key={`${String(r.id ?? idx)}`}
+                  className="transition-colors hover:bg-[var(--bg-elevated)]"
+                >
+                  <td className="px-4 py-3 font-mono text-[11px] text-[var(--accent-primary)]">
+                    {String(r.request_id ?? r.id ?? "")}
+                  </td>
+                  <td className="px-4 py-3 text-[var(--text-secondary)]">
+                    {String(r.tenant_id ?? "default")} / {String(r.project_id ?? "default")}
+                  </td>
+                  <td className="px-4 py-3 text-[var(--text-primary)]">
+                    {String(r.user_id ?? "anonymous")}
+                  </td>
+                  <td className="px-4 py-3 font-mono text-[var(--text-primary)]">
+                    ${Number(r.reserved_usd ?? 0).toFixed(6)}
+                  </td>
+                  <td className="px-4 py-3 font-mono text-[var(--text-secondary)]">
+                    {String(r.reserved_tokens ?? 0)}
+                  </td>
+                  <td className="px-4 py-3">
+                    <Badge variant={r.status === "SETTLED" ? "success" : "neutral"}>
+                      {String(r.status ?? "UNKNOWN")}
+                    </Badge>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </Card>
     </div>
   );
 }
@@ -72,62 +88,81 @@ export function ProvidersView({
   models: Array<Record<string, unknown>>;
 }) {
   return (
-    <div className="space-y-6">
-      <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
-        {connections.map((c) => (
-          <div
-            key={String(c.id)}
-            className="rounded-xl border border-slate-800 bg-slate-900/70 p-4 text-xs"
-          >
-            <div className="flex items-center justify-between">
-              <span className="text-sm font-semibold text-slate-100">{String(c.name)}</span>
-              <span
-                className={`rounded-full px-2 py-0.5 text-[11px] ${
-                  c.is_enabled
-                    ? "bg-emerald-500/15 text-emerald-300"
-                    : "bg-slate-800 text-slate-400"
-                }`}
-              >
-                {c.is_enabled ? "Enabled" : "Disabled"}
-              </span>
-            </div>
-            <div className="mt-1 font-mono text-sky-300">{String(c.provider_code)}</div>
-            <div className="mt-2 truncate text-slate-400">{String(c.base_url ?? "default")}</div>
-          </div>
-        ))}
-      </div>
+    <Tabs.Root defaultValue="connections" className="space-y-4">
+      <Tabs.List className="inline-flex rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-1 text-xs">
+        <Tabs.Trigger
+          value="connections"
+          className="rounded-lg px-3.5 py-1.5 font-medium text-[var(--text-muted)] transition data-[state=active]:bg-[var(--bg-card)] data-[state=active]:text-[var(--text-primary)] data-[state=active]:shadow-sm"
+        >
+          Connections ({connections.length})
+        </Tabs.Trigger>
+        <Tabs.Trigger
+          value="models"
+          className="rounded-lg px-3.5 py-1.5 font-medium text-[var(--text-muted)] transition data-[state=active]:bg-[var(--bg-card)] data-[state=active]:text-[var(--text-primary)] data-[state=active]:shadow-sm"
+        >
+          Model Catalog ({models.length})
+        </Tabs.Trigger>
+      </Tabs.List>
 
-      <div className="overflow-x-auto rounded-xl border border-slate-800 bg-slate-900/70">
-        <table className="w-full text-left text-xs">
-          <thead className="border-b border-slate-800 bg-slate-950/60 text-slate-400">
-            <tr>
-              <th className="px-4 py-3 font-medium">Model ID</th>
-              <th className="px-4 py-3 font-medium">Access Status</th>
-              <th className="px-4 py-3 font-medium">Enabled</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-slate-800/70">
-            {models.map((m, i) => (
-              <tr key={`${String(m.connection_id ?? i)}-${String(m.model_id ?? i)}`}>
-                <td className="px-4 py-3 font-mono text-slate-100">{String(m.model_id)}</td>
-                <td className="px-4 py-3">
-                  <span
-                    className={`rounded-full px-2 py-0.5 text-[11px] ${
-                      m.access_status === "VERIFIED"
-                        ? "bg-emerald-500/15 text-emerald-300"
-                        : "bg-amber-500/15 text-amber-300"
-                    }`}
+      <Tabs.Content value="connections">
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
+          {connections.map((c) => (
+            <SpotlightCard key={String(c.id)} className="p-4 text-xs">
+              <div className="flex items-center justify-between">
+                <span className="text-sm font-semibold text-[var(--text-primary)]">
+                  {String(c.connection_name ?? c.name ?? "Connection")}
+                </span>
+                <Badge variant={c.connection_status === "connected" || c.is_enabled ? "success" : "neutral"}>
+                  {c.connection_status === "connected" || c.is_enabled ? "Connected" : "Disabled"}
+                </Badge>
+              </div>
+              <div className="mt-1 font-mono text-[var(--accent-primary)]">
+                {String(c.provider_code)}
+              </div>
+              <div className="mt-2 truncate text-[var(--text-muted)]">
+                {String(c.base_url ?? "default")}
+              </div>
+            </SpotlightCard>
+          ))}
+        </div>
+      </Tabs.Content>
+
+      <Tabs.Content value="models">
+        <Card className="overflow-hidden">
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-muted)]">
+                <tr>
+                  <th className="px-4 py-3 font-medium">Model ID</th>
+                  <th className="px-4 py-3 font-medium">Access Status</th>
+                  <th className="px-4 py-3 font-medium">Enabled</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[var(--border-subtle)]">
+                {models.map((m, i) => (
+                  <tr
+                    key={`${String(m.connection_id ?? i)}-${String(m.model_id ?? i)}`}
+                    className="transition-colors hover:bg-[var(--bg-elevated)]"
                   >
-                    {String(m.access_status ?? "UNKNOWN")}
-                  </span>
-                </td>
-                <td className="px-4 py-3 text-slate-300">{m.is_enabled ? "Yes" : "No"}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-    </div>
+                    <td className="px-4 py-3 font-mono font-medium text-[var(--text-primary)]">
+                      {String(m.model_id)}
+                    </td>
+                    <td className="px-4 py-3">
+                      <Badge variant={m.access_status === "VERIFIED" ? "success" : "warning"}>
+                        {String(m.access_status ?? "UNKNOWN")}
+                      </Badge>
+                    </td>
+                    <td className="px-4 py-3 text-[var(--text-secondary)]">
+                      {m.is_enabled ? "Yes" : "No"}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </Card>
+      </Tabs.Content>
+    </Tabs.Root>
   );
 }
 
@@ -137,33 +172,42 @@ export function SecurityAuditView({
   events: Array<Record<string, unknown>>;
 }) {
   return (
-    <div className="overflow-x-auto rounded-xl border border-slate-800 bg-slate-900/70">
-      <table className="w-full text-left text-xs">
-        <thead className="border-b border-slate-800 bg-slate-950/60 text-slate-400">
-          <tr>
-            <th className="px-4 py-3 font-medium">Timestamp</th>
-            <th className="px-4 py-3 font-medium">Tenant</th>
-            <th className="px-4 py-3 font-medium">Actor</th>
-            <th className="px-4 py-3 font-medium">Action</th>
-            <th className="px-4 py-3 font-medium">Resource</th>
-          </tr>
-        </thead>
-        <tbody className="divide-y divide-slate-800/70">
-          {events.map((ev) => (
-            <tr key={String(ev.id)} className="hover:bg-slate-800/30">
-              <td className="whitespace-nowrap px-4 py-3 text-slate-400">
-                {new Date(String(ev.created_at)).toLocaleString()}
-              </td>
-              <td className="px-4 py-3 text-slate-300">{String(ev.tenant_id)}</td>
-              <td className="px-4 py-3 text-slate-200">{String(ev.actor_id)}</td>
-              <td className="px-4 py-3 font-mono text-amber-300">{String(ev.action)}</td>
-              <td className="px-4 py-3 text-slate-300">
-                {String(ev.resource_type)} · {String(ev.resource_id)}
-              </td>
+    <Card className="overflow-hidden">
+      <div className="overflow-x-auto">
+        <table className="w-full text-left text-xs">
+          <thead className="border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-muted)]">
+            <tr>
+              <th className="px-4 py-3 font-medium">Timestamp</th>
+              <th className="px-4 py-3 font-medium">Tenant</th>
+              <th className="px-4 py-3 font-medium">Actor</th>
+              <th className="px-4 py-3 font-medium">Action</th>
+              <th className="px-4 py-3 font-medium">Resource</th>
             </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
+          </thead>
+          <tbody className="divide-y divide-[var(--border-subtle)]">
+            {events.map((ev) => (
+              <tr
+                key={String(ev.id)}
+                className="transition-colors hover:bg-[var(--bg-elevated)]"
+              >
+                <td className="whitespace-nowrap px-4 py-3 text-[var(--text-muted)]">
+                  {new Date(String(ev.created_at)).toLocaleString()}
+                </td>
+                <td className="px-4 py-3 text-[var(--text-secondary)]">
+                  {String(ev.tenant_id)}
+                </td>
+                <td className="px-4 py-3 text-[var(--text-primary)]">{String(ev.actor_id)}</td>
+                <td className="px-4 py-3 font-mono text-amber-600 dark:text-amber-300">
+                  {String(ev.action)}
+                </td>
+                <td className="px-4 py-3 text-[var(--text-secondary)]">
+                  {String(ev.resource_type)} · {String(ev.resource_id)}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </Card>
   );
 }

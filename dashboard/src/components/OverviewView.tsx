@@ -5,6 +5,8 @@ import {
   BarChart,
   CartesianGrid,
   Cell,
+  Line,
+  LineChart,
   Pie,
   PieChart,
   ResponsiveContainer,
@@ -12,122 +14,187 @@ import {
   XAxis,
   YAxis
 } from "recharts";
-import { Activity, AlertTriangle, Coins, Cpu, Gauge, Users } from "lucide-react";
+import {
+  FiActivity,
+  FiCheckCircle,
+  FiCpu,
+  FiDollarSign,
+  FiUsers,
+  FiZap
+} from "react-icons/fi";
 import type { OverviewResponse } from "../types";
+import { Badge, Card, SpotlightCard } from "./ui";
 
 const TIER_COLORS: Record<string, string> = {
-  economy: "#38bdf8",
-  balanced: "#a78bfa",
-  code: "#34d399",
+  economy: "#0ea5e9",
+  balanced: "#8b5cf6",
+  code: "#10b981",
   reasoning: "#f59e0b"
 };
 
-function KpiCard({
-  title,
-  value,
-  sub,
-  icon
+function TooltipBox({
+  active,
+  payload,
+  label
 }: {
-  title: string;
-  value: string;
-  sub: string;
-  icon: React.ReactNode;
+  active?: boolean;
+  payload?: Array<{ name?: string; value?: number | string; color?: string }>;
+  label?: string;
 }) {
+  if (!active || !payload?.length) return null;
   return (
-    <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-4 shadow-sm">
-      <div className="flex items-center justify-between text-xs font-medium text-slate-400">
-        <span>{title}</span>
-        <span className="text-sky-400">{icon}</span>
+    <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] px-3.5 py-2.5 text-xs shadow-lg">
+      {label && <div className="mb-1.5 font-medium text-[var(--text-secondary)]">{label}</div>}
+      <div className="space-y-1">
+        {payload.map((entry, idx) => (
+          <div key={idx} className="flex items-center justify-between gap-4">
+            <span className="flex items-center gap-1.5 text-[var(--text-muted)]">
+              <span
+                className="h-2 w-2 rounded-full"
+                style={{ backgroundColor: entry.color ?? "#0ea5e9" }}
+              />
+              {entry.name}
+            </span>
+            <span className="font-mono font-semibold text-[var(--text-primary)]">
+              {entry.value}
+            </span>
+          </div>
+        ))}
       </div>
-      <div className="mt-2 text-2xl font-semibold tracking-tight text-slate-50">{value}</div>
-      <div className="mt-1 text-xs text-slate-400">{sub}</div>
     </div>
   );
 }
 
 export function OverviewView({ data }: { data: OverviewResponse }) {
   const { kpis } = data;
+  const kpiCards = [
+    {
+      title: "Total Requests",
+      value: kpis.total_requests.toLocaleString(),
+      sub: `${kpis.success_count} ok · ${kpis.error_count} errors`,
+      icon: <FiActivity className="h-4 w-4 text-sky-500" />
+    },
+    {
+      title: "Success Rate",
+      value: `${kpis.success_rate_pct}%`,
+      sub: `Cache hit ${kpis.cache_hit_rate_pct}%`,
+      icon: <FiCheckCircle className="h-4 w-4 text-emerald-500" />
+    },
+    {
+      title: "Settled Spend",
+      value: `$${kpis.actual_cost_usd.toFixed(4)}`,
+      sub: `$${kpis.reserved_cost_usd.toFixed(4)} reserved`,
+      icon: <FiDollarSign className="h-4 w-4 text-amber-500" />
+    },
+    {
+      title: "Total Tokens",
+      value: kpis.total_tokens.toLocaleString(),
+      sub: `Window: ${data.window_hours}h`,
+      icon: <FiCpu className="h-4 w-4 text-violet-500" />
+    },
+    {
+      title: "Latency p50 / p95",
+      value: `${kpis.latency_p50_ms} ms`,
+      sub: `p95 ${kpis.latency_p95_ms} ms · p99 ${kpis.latency_p99_ms} ms`,
+      icon: <FiZap className="h-4 w-4 text-cyan-500" />
+    },
+    {
+      title: "Active Callers",
+      value: kpis.active_callers.toLocaleString(),
+      sub: data.langfuse.configured ? "Langfuse Connected" : "Local Telemetry Active",
+      icon: <FiUsers className="h-4 w-4 text-indigo-500" />
+    }
+  ];
+
   return (
     <div className="space-y-6">
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
-        <KpiCard
-          title="Total Requests"
-          value={kpis.total_requests.toLocaleString()}
-          sub={`${kpis.success_count.toLocaleString()} ok · ${kpis.error_count} err`}
-          icon={<Activity className="h-4 w-4" />}
-        />
-        <KpiCard
-          title="Success Rate"
-          value={`${kpis.success_rate_pct}%`}
-          sub={`Cache hit ${kpis.cache_hit_rate_pct}%`}
-          icon={<AlertTriangle className="h-4 w-4" />}
-        />
-        <KpiCard
-          title="Settled Spend"
-          value={`$${kpis.actual_cost_usd.toFixed(4)}`}
-          sub={`$${kpis.reserved_cost_usd.toFixed(4)} reserved`}
-          icon={<Coins className="h-4 w-4" />}
-        />
-        <KpiCard
-          title="Total Tokens"
-          value={kpis.total_tokens.toLocaleString()}
-          sub={`Last ${data.window_hours}h`}
-          icon={<Cpu className="h-4 w-4" />}
-        />
-        <KpiCard
-          title="Latency (p50 / p95)"
-          value={`${kpis.latency_p50_ms} ms`}
-          sub={`p95 ${kpis.latency_p95_ms} ms · p99 ${kpis.latency_p99_ms} ms`}
-          icon={<Gauge className="h-4 w-4" />}
-        />
-        <KpiCard
-          title="Active Callers"
-          value={kpis.active_callers.toLocaleString()}
-          sub={data.langfuse.configured ? "Langfuse Connected" : "Langfuse Not Configured"}
-          icon={<Users className="h-4 w-4" />}
-        />
+        {kpiCards.map((k) => (
+          <SpotlightCard key={k.title} className="p-4">
+            <div className="flex items-center justify-between text-xs font-medium text-[var(--text-muted)]">
+              <span>{k.title}</span>
+              <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-[var(--bg-muted)]">
+                {k.icon}
+              </span>
+            </div>
+            <div className="mt-2.5 text-2xl font-semibold tracking-tight text-[var(--text-primary)]">
+              {k.value}
+            </div>
+            <div className="mt-1 text-[11px] text-[var(--text-muted)]">{k.sub}</div>
+          </SpotlightCard>
+        ))}
       </div>
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
-        <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-4 lg:col-span-2">
-          <h3 className="mb-3 text-sm font-semibold text-slate-200">
-            Request Throughput & Errors
-          </h3>
+        <Card className="p-5 lg:col-span-2">
+          <div className="mb-4 flex items-center justify-between">
+            <div>
+              <h3 className="text-sm font-semibold text-[var(--text-primary)]">
+                Request Volume & Error Trend
+              </h3>
+              <p className="text-xs text-[var(--text-muted)]">
+                Hourly gateway completions vs. failures
+              </p>
+            </div>
+            <Badge variant="info">Live</Badge>
+          </div>
           <div className="h-64">
             <ResponsiveContainer width="100%" height="100%">
               <AreaChart data={data.timeseries}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
-                <XAxis dataKey="bucket" tick={{ fill: "#94a3b8", fontSize: 11 }} />
-                <YAxis tick={{ fill: "#94a3b8", fontSize: 11 }} />
-                <Tooltip
-                  contentStyle={{
-                    backgroundColor: "#0f172a",
-                    borderColor: "#334155",
-                    color: "#f8fafc"
-                  }}
+                <defs>
+                  <linearGradient id="reqGrad" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="5%" stopColor="#0ea5e9" stopOpacity={0.35} />
+                    <stop offset="95%" stopColor="#0ea5e9" stopOpacity={0.0} />
+                  </linearGradient>
+                  <linearGradient id="errGrad" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="5%" stopColor="#f43f5e" stopOpacity={0.35} />
+                    <stop offset="95%" stopColor="#f43f5e" stopOpacity={0.0} />
+                  </linearGradient>
+                </defs>
+                <CartesianGrid strokeDasharray="3 3" stroke="var(--chart-grid)" />
+                <XAxis
+                  dataKey="bucket"
+                  tick={{ fill: "var(--chart-axis)", fontSize: 11 }}
+                  axisLine={false}
+                  tickLine={false}
                 />
+                <YAxis
+                  tick={{ fill: "var(--chart-axis)", fontSize: 11 }}
+                  axisLine={false}
+                  tickLine={false}
+                />
+                <Tooltip content={<TooltipBox />} />
                 <Area
                   type="monotone"
+                  name="Requests"
                   dataKey="requests"
-                  stroke="#38bdf8"
-                  fill="#38bdf8"
-                  fillOpacity={0.2}
+                  stroke="#0ea5e9"
+                  strokeWidth={2}
+                  fill="url(#reqGrad)"
                 />
                 <Area
                   type="monotone"
+                  name="Errors"
                   dataKey="errors"
                   stroke="#f43f5e"
-                  fill="#f43f5e"
-                  fillOpacity={0.25}
+                  strokeWidth={2}
+                  fill="url(#errGrad)"
                 />
               </AreaChart>
             </ResponsiveContainer>
           </div>
-        </div>
+        </Card>
 
-        <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-4">
-          <h3 className="mb-3 text-sm font-semibold text-slate-200">Routing Tier Distribution</h3>
-          <div className="h-64">
+        <Card className="p-5">
+          <div className="mb-4">
+            <h3 className="text-sm font-semibold text-[var(--text-primary)]">
+              Routing Tier Distribution
+            </h3>
+            <p className="text-xs text-[var(--text-muted)]">
+              Model tiers selected by Query Analyzer
+            </p>
+          </div>
+          <div className="h-56">
             <ResponsiveContainer width="100%" height="100%">
               <PieChart>
                 <Pie
@@ -136,7 +203,8 @@ export function OverviewView({ data }: { data: OverviewResponse }) {
                   nameKey="tier"
                   innerRadius={52}
                   outerRadius={82}
-                  paddingAngle={3}
+                  paddingAngle={4}
+                  strokeWidth={0}
                 >
                   {data.tier_breakdown.map((entry) => (
                     <Cell
@@ -145,77 +213,100 @@ export function OverviewView({ data }: { data: OverviewResponse }) {
                     />
                   ))}
                 </Pie>
-                <Tooltip
-                  contentStyle={{
-                    backgroundColor: "#0f172a",
-                    borderColor: "#334155",
-                    color: "#f8fafc"
-                  }}
-                />
+                <Tooltip content={<TooltipBox />} />
               </PieChart>
             </ResponsiveContainer>
           </div>
-          <div className="mt-2 flex flex-wrap gap-3 text-xs text-slate-300">
+          <div className="mt-3 flex flex-wrap gap-2">
             {data.tier_breakdown.map((t) => (
-              <span key={t.tier} className="inline-flex items-center gap-1.5">
+              <span
+                key={t.tier}
+                className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1 text-xs text-[var(--text-secondary)]"
+              >
                 <span
-                  className="h-2.5 w-2.5 rounded-full"
+                  className="h-2 w-2 rounded-full"
                   style={{ backgroundColor: TIER_COLORS[t.tier] ?? "#64748b" }}
                 />
-                {t.tier}: {t.count}
+                {t.tier}: <strong>{t.count}</strong>
               </span>
             ))}
           </div>
-        </div>
+        </Card>
       </div>
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-        <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-4">
-          <h3 className="mb-3 text-sm font-semibold text-slate-200">Top Models by Requests</h3>
+        <Card className="p-5">
+          <div className="mb-4">
+            <h3 className="text-sm font-semibold text-[var(--text-primary)]">
+              Top Models by Volume
+            </h3>
+            <p className="text-xs text-[var(--text-muted)]">
+              Dispatched completions across verified models
+            </p>
+          </div>
           <div className="h-56">
             <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={data.top_models} layout="vertical">
-                <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
-                <XAxis type="number" tick={{ fill: "#94a3b8", fontSize: 11 }} />
+              <BarChart data={data.top_models} layout="vertical" barSize={18}>
+                <CartesianGrid strokeDasharray="3 3" stroke="var(--chart-grid)" />
+                <XAxis
+                  type="number"
+                  tick={{ fill: "var(--chart-axis)", fontSize: 11 }}
+                  axisLine={false}
+                  tickLine={false}
+                />
                 <YAxis
                   dataKey="model"
                   type="category"
-                  width={130}
-                  tick={{ fill: "#cbd5e1", fontSize: 11 }}
+                  width={135}
+                  tick={{ fill: "var(--text-secondary)", fontSize: 11 }}
+                  axisLine={false}
+                  tickLine={false}
                 />
-                <Tooltip
-                  contentStyle={{
-                    backgroundColor: "#0f172a",
-                    borderColor: "#334155",
-                    color: "#f8fafc"
-                  }}
-                />
-                <Bar dataKey="requests" fill="#818cf8" radius={[0, 4, 4, 0]} />
+                <Tooltip content={<TooltipBox />} />
+                <Bar dataKey="requests" name="Requests" fill="#8b5cf6" radius={[0, 6, 6, 0]} />
               </BarChart>
             </ResponsiveContainer>
           </div>
-        </div>
+        </Card>
 
-        <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-4">
-          <h3 className="mb-3 text-sm font-semibold text-slate-200">Reservation State Summary</h3>
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
-            {Object.entries(data.reservation_states).length === 0 ? (
-              <div className="col-span-full py-8 text-center text-sm text-slate-500">
-                No reservation records in window.
-              </div>
-            ) : (
-              Object.entries(data.reservation_states).map(([st, count]) => (
-                <div
-                  key={st}
-                  className="rounded-lg border border-slate-800 bg-slate-950/60 p-3"
-                >
-                  <div className="text-xs font-medium text-slate-400">{st}</div>
-                  <div className="mt-1 text-xl font-semibold text-slate-100">{count}</div>
-                </div>
-              ))
-            )}
+        <Card className="p-5">
+          <div className="mb-4">
+            <h3 className="text-sm font-semibold text-[var(--text-primary)]">
+              Spend Burn Trend (USD)
+            </h3>
+            <p className="text-xs text-[var(--text-muted)]">
+              Settled cost per hour across all callers
+            </p>
           </div>
-        </div>
+          <div className="h-56">
+            <ResponsiveContainer width="100%" height="100%">
+              <LineChart data={data.timeseries}>
+                <CartesianGrid strokeDasharray="3 3" stroke="var(--chart-grid)" />
+                <XAxis
+                  dataKey="bucket"
+                  tick={{ fill: "var(--chart-axis)", fontSize: 11 }}
+                  axisLine={false}
+                  tickLine={false}
+                />
+                <YAxis
+                  tick={{ fill: "var(--chart-axis)", fontSize: 11 }}
+                  axisLine={false}
+                  tickLine={false}
+                />
+                <Tooltip content={<TooltipBox />} />
+                <Line
+                  type="monotone"
+                  name="Cost ($)"
+                  dataKey="cost_usd"
+                  stroke="#10b981"
+                  strokeWidth={2.5}
+                  dot={{ r: 3, fill: "#10b981" }}
+                  activeDot={{ r: 5 }}
+                />
+              </LineChart>
+            </ResponsiveContainer>
+          </div>
+        </Card>
       </div>
     </div>
   );
