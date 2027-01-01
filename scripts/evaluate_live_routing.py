@@ -150,6 +150,31 @@ def _percentile(values: list[float], pct: float) -> float:
     return round(ordered[idx], 2)
 
 
+_FINE_TO_CANONICAL_TASK = {
+    "trivial_chitchat": "trivial_chitchat",
+    "general_knowledge": "text_summary_qa",
+    "creative_generation": "text_summary_qa",
+    "text_summary_qa": "text_summary_qa",
+    "text_transformation": "text_summary_qa",
+    "translation": "text_summary_qa",
+    "classification": "structured_json_extract",
+    "structured_json_extract": "structured_json_extract",
+    "code_generation": "coding_debug",
+    "code_debugging": "coding_debug",
+    "coding_debug": "coding_debug",
+    "math_calculation": "deep_reasoning_math",
+    "deep_reasoning_math": "deep_reasoning_math",
+    "deep_reasoning": "deep_reasoning_math",
+    "architecture_design": "deep_reasoning_math",
+}
+
+
+def _canonical_task_for(item: dict[str, Any]) -> str:
+    if item.get("expected_canonical_task"):
+        return str(item["expected_canonical_task"])
+    return _FINE_TO_CANONICAL_TASK.get(str(item.get("expected_task", "")), "text_summary_qa")
+
+
 def compute_summary(results: list[dict[str, Any]]) -> dict[str, Any]:
     total = len(results)
     succeeded = [r for r in results if r["http_status"] == 200]
@@ -188,8 +213,14 @@ def compute_summary(results: list[dict[str, Any]]) -> dict[str, Any]:
         "non_ambiguous_count": len(non_ambiguous),
         "task_accuracy_all_pct": _acc(results, "expected_task", "actual_task"),
         "task_accuracy_non_ambiguous_pct": _acc(non_ambiguous, "expected_task", "actual_task"),
+        "canonical_task_accuracy_all_pct": _acc(results, "expected_canonical_task", "actual_task"),
+        "canonical_task_accuracy_non_ambiguous_pct": _acc(
+            non_ambiguous, "expected_canonical_task", "actual_task"
+        ),
         "tier_accuracy_all_pct": _acc(results, "expected_tier", "actual_tier"),
         "tier_accuracy_non_ambiguous_pct": _acc(non_ambiguous, "expected_tier", "actual_tier"),
+        "role_accuracy_all_pct": _acc(results, "expected_role", "actual_role"),
+        "role_accuracy_non_ambiguous_pct": _acc(non_ambiguous, "expected_role", "actual_role"),
         "model_accuracy_all_pct": _acc(results, "expected_model", "actual_model"),
         "model_accuracy_non_ambiguous_pct": _acc(non_ambiguous, "expected_model", "actual_model"),
         "per_tier_accuracy_pct": {
@@ -231,12 +262,22 @@ def render_markdown_report(
         f"| Succeeded (HTTP 200) | {summary['succeeded']} |",
         f"| Failed / Timed Out | {summary['failed']} |",
         (
-            f"| Task Accuracy (All / Non-ambiguous) | {summary['task_accuracy_all_pct']}% / "
+            f"| Canonical Task Accuracy (All / Non-ambiguous) | "
+            f"{summary['canonical_task_accuracy_all_pct']}% / "
+            f"{summary['canonical_task_accuracy_non_ambiguous_pct']}% |"
+        ),
+        (
+            f"| Fine-Grained Task Accuracy (All / Non-ambiguous) | "
+            f"{summary['task_accuracy_all_pct']}% / "
             f"{summary['task_accuracy_non_ambiguous_pct']}% |"
         ),
         (
             f"| Tier Accuracy (All / Non-ambiguous) | {summary['tier_accuracy_all_pct']}% / "
             f"{summary['tier_accuracy_non_ambiguous_pct']}% |"
+        ),
+        (
+            f"| Role Accuracy (All / Non-ambiguous) | {summary['role_accuracy_all_pct']}% / "
+            f"{summary['role_accuracy_non_ambiguous_pct']}% |"
         ),
         (
             f"| Model Routing Accuracy (All / Non-ambiguous) | "
@@ -325,6 +366,7 @@ async def run_evaluation(
     timeout_s: float,
     out_dir: Path,
     allow_retry: bool = False,
+    prefix: str = "routing_evaluation",
 ) -> dict[str, Any]:
     api_key, base_url = _load_credentials()
     verified_models = await _discover_verified_models(api_key=api_key, base_url=base_url)
@@ -482,6 +524,7 @@ async def run_evaluation(
                         "ambiguous": bool(item.get("ambiguous", False)),
                         "query": item["query"],
                         "expected_task": item["expected_task"],
+                        "expected_canonical_task": _canonical_task_for(item),
                         "actual_task": actual_task,
                         "expected_tier": item["expected_tier"],
                         "actual_tier": actual_tier,
@@ -511,13 +554,23 @@ async def run_evaluation(
 
     def _write_outputs() -> None:
         out_dir.mkdir(parents=True, exist_ok=True)
-        suffix = f"_c{concurrency}"
+        suffix = f"_c{concurrency}" if prefix == "routing_evaluation" else ""
         payload = {"generated_at": generated_at, "summary": summary, "results": results}
-        (out_dir / f"routing_evaluation_results{suffix}.json").write_text(
+        res_name = (
+            f"{prefix}_results{suffix}.json"
+            if prefix == "routing_evaluation"
+            else f"{prefix}_routing_results{suffix}.json"
+        )
+        rep_name = (
+            f"{prefix}_report{suffix}.md"
+            if prefix == "routing_evaluation"
+            else f"{prefix}_baseline_report{suffix}.md"
+        )
+        (out_dir / res_name).write_text(
             json.dumps(payload, indent=2),
             encoding="utf-8",
         )
-        (out_dir / f"routing_evaluation_report{suffix}.md").write_text(
+        (out_dir / rep_name).write_text(
             render_markdown_report(
                 summary=summary,
                 results=results,
@@ -543,6 +596,7 @@ def main() -> None:
     parser.add_argument("--concurrency", type=int, default=1)
     parser.add_argument("--timeout", type=float, default=30.0)
     parser.add_argument("--out-dir", type=Path, default=Path("tests/evaluation/results"))
+    parser.add_argument("--prefix", type=str, default="routing_evaluation")
     parser.add_argument("--retry", action="store_true", default=False)
     args = parser.parse_args()
 
@@ -555,6 +609,7 @@ def main() -> None:
             timeout_s=args.timeout,
             out_dir=args.out_dir,
             allow_retry=args.retry,
+            prefix=args.prefix,
         )
     )
     print(json.dumps(summary, indent=2))
