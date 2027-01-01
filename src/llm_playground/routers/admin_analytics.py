@@ -100,15 +100,35 @@ def get_admin_overview(
             entry["tokens"] += int(t.get("total_tokens") or 0)
 
     buckets: dict[str, dict[str, Any]] = {}
-    for log in logs:
-        hour_key = log.created_at.astimezone(UTC).strftime("%Y-%m-%dT%H:00Z")
-        b = buckets.setdefault(
-            hour_key, {"bucket": hour_key, "requests": 0, "errors": 0, "cost_usd": 0.0}
-        )
-        b["requests"] += 1
-        if log.status != "success":
-            b["errors"] += 1
-        b["cost_usd"] = round(b["cost_usd"] + (log.actual_cost_micro_usd / 1_000_000.0), 6)
+    use_fine_buckets = window_hours <= 24
+    if logs:
+        if use_fine_buckets:
+            # 5-minute buckets over the active span (at least 35 mins) so curves render smoothly
+            latest_ts = max(log.created_at.astimezone(UTC) for log in logs)
+            earliest_ts = min(log.created_at.astimezone(UTC) for log in logs)
+            span_start = min(earliest_ts, latest_ts - timedelta(minutes=35))
+            cursor = span_start.replace(
+                minute=(span_start.minute // 5) * 5, second=0, microsecond=0
+            )
+            end_dt = latest_ts.replace(minute=(latest_ts.minute // 5) * 5, second=0, microsecond=0)
+            while cursor <= end_dt:
+                bkey = cursor.strftime("%H:%M")
+                buckets[bkey] = {"bucket": bkey, "requests": 0, "errors": 0, "cost_usd": 0.0}
+                cursor += timedelta(minutes=5)
+        for log in logs:
+            dt = log.created_at.astimezone(UTC)
+            bkey = (
+                dt.replace(minute=(dt.minute // 5) * 5, second=0, microsecond=0).strftime("%H:%M")
+                if use_fine_buckets
+                else dt.strftime("%m-%d %H:00")
+            )
+            b = buckets.setdefault(
+                bkey, {"bucket": bkey, "requests": 0, "errors": 0, "cost_usd": 0.0}
+            )
+            b["requests"] += 1
+            if log.status != "success":
+                b["errors"] += 1
+            b["cost_usd"] = round(b["cost_usd"] + (log.actual_cost_micro_usd / 1_000_000.0), 6)
 
     res_states: dict[str, int] = defaultdict(int)
     for r in reservations:

@@ -175,23 +175,26 @@ export function OverviewView({
           </div>
         </Card>
 
-        <Card className="p-5">
-          <h3 className="mb-1 text-sm font-semibold text-[var(--text-primary)]">
-            Routing Tier Split
-          </h3>
-          <p className="mb-3 text-xs text-[var(--text-muted)]">
-            Query Analyzer tier distribution
-          </p>
-          <div className="h-52">
+        <Card className="flex flex-col justify-between p-5">
+          <div>
+            <h3 className="mb-1 text-sm font-semibold text-[var(--text-primary)]">
+              Routing Tier Split
+            </h3>
+            <p className="text-xs text-[var(--text-muted)]">
+              Query Analyzer tier distribution
+            </p>
+          </div>
+          <div className="relative my-2 h-48">
             <ResponsiveContainer width="100%" height="100%">
               <PieChart>
                 <Pie
                   data={data.tier_breakdown}
                   dataKey="count"
                   nameKey="tier"
-                  innerRadius={50}
+                  innerRadius={52}
                   outerRadius={78}
                   paddingAngle={4}
+                  strokeWidth={0}
                 >
                   {data.tier_breakdown.map((entry) => (
                     <Cell
@@ -203,6 +206,14 @@ export function OverviewView({
                 <Tooltip content={<TooltipBox />} />
               </PieChart>
             </ResponsiveContainer>
+            <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center">
+              <span className="text-xl font-bold text-[var(--text-primary)]">
+                {kpis.total_requests}
+              </span>
+              <span className="text-[10px] uppercase tracking-wider text-[var(--text-muted)]">
+                Routed
+              </span>
+            </div>
           </div>
           <SegmentedBar items={tierItems} colors={TIER_COLORS} />
         </Card>
@@ -242,49 +253,65 @@ export function OverviewView({
           </div>
         </Card>
 
-        <Card className="p-5">
-          <div className="mb-3 flex items-center justify-between">
-            <div>
-              <h3 className="text-sm font-semibold text-[var(--text-primary)]">
-                Top Models & Share
-              </h3>
-              <p className="text-xs text-[var(--text-muted)]">
-                Requests, tokens & cost per model
-              </p>
-            </div>
-            <Badge variant="accent">{data.top_models.length} active</Badge>
-          </div>
-          <div className="space-y-3 text-xs">
-            {data.top_models.length === 0 ? (
-              <div className="py-10 text-center text-[var(--text-muted)]">
-                No model dispatches yet.
+        <Card className="flex flex-col justify-between p-5">
+          <div>
+            <div className="mb-3 flex items-center justify-between">
+              <div>
+                <h3 className="text-sm font-semibold text-[var(--text-primary)]">
+                  Top Models & Share
+                </h3>
+                <p className="text-xs text-[var(--text-muted)]">
+                  Requests, tokens & cost per model
+                </p>
               </div>
-            ) : (
-              data.top_models.slice(0, 5).map((m) => {
-                const pct =
-                  kpis.total_requests > 0
-                    ? Math.round((m.requests / kpis.total_requests) * 100)
-                    : 0;
-                return (
-                  <div key={m.model} className="space-y-1">
-                    <div className="flex items-center justify-between">
-                      <span className="font-mono font-semibold text-[var(--text-primary)]">
-                        {m.model}
-                      </span>
-                      <span className="font-mono text-[11px] text-[var(--text-muted)]">
-                        {m.requests} req ({pct}%) · ${m.cost_usd.toFixed(4)}
-                      </span>
+              <Badge variant="accent">{data.top_models.length} active</Badge>
+            </div>
+            <div className="space-y-3 text-xs">
+              {data.top_models.length === 0 ? (
+                <div className="py-8 text-center text-[var(--text-muted)]">
+                  No model dispatches yet.
+                </div>
+              ) : (
+                data.top_models.slice(0, 4).map((m) => {
+                  const pct =
+                    kpis.total_requests > 0
+                      ? Math.round((m.requests / kpis.total_requests) * 100)
+                      : 0;
+                  return (
+                    <div key={m.model} className="space-y-1">
+                      <div className="flex items-center justify-between">
+                        <span className="font-mono font-semibold text-[var(--text-primary)]">
+                          {m.model}
+                        </span>
+                        <span className="font-mono text-[11px] text-[var(--text-muted)]">
+                          {m.requests} req ({pct}%) · ${m.cost_usd.toFixed(4)}
+                        </span>
+                      </div>
+                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-muted)]">
+                        <div
+                          className="h-full rounded-full bg-violet-500"
+                          style={{ width: `${pct}%` }}
+                        />
+                      </div>
                     </div>
-                    <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-muted)]">
-                      <div
-                        className="h-full rounded-full bg-violet-500"
-                        style={{ width: `${pct}%` }}
-                      />
-                    </div>
-                  </div>
-                );
-              })
-            )}
+                  );
+                })
+              )}
+            </div>
+          </div>
+          <div className="mt-4 grid grid-cols-2 gap-2 border-t border-[var(--border-subtle)] pt-3 text-xs">
+            <div>
+              <div className="text-[10px] text-[var(--text-muted)]">Total Tokens</div>
+              <div className="font-mono font-semibold text-[var(--text-primary)]">
+                {kpis.total_tokens.toLocaleString()}
+              </div>
+            </div>
+            <div className="text-right">
+              <div className="text-[10px] text-[var(--text-muted)]">Verified Catalog</div>
+              <div className="font-mono font-semibold text-emerald-500">
+                {verifiedModelsCount}/{totalModelsCount}
+              </div>
+            </div>
           </div>
         </Card>
 
@@ -412,53 +439,76 @@ export function OverviewView({
           </div>
         </Card>
 
-        <Card className="p-5">
-          <div className="mb-3 flex items-center justify-between">
-            <h3 className="text-sm font-semibold text-[var(--text-primary)]">
-              Governance & Infra Health
-            </h3>
-            <Badge variant={data.langfuse.configured ? "success" : "neutral"}>
-              {data.langfuse.configured ? "Langfuse On" : "Local Mode"}
-            </Badge>
-          </div>
-          <div className="grid grid-cols-2 gap-2.5 text-xs">
-            <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3">
-              <div className="text-[11px] text-[var(--text-muted)]">Connections</div>
-              <div className="mt-1 text-lg font-semibold text-[var(--text-primary)]">
-                {connectionsCount}
+        <Card className="flex flex-col justify-between p-5">
+          <div>
+            <div className="mb-3 flex items-center justify-between">
+              <h3 className="text-sm font-semibold text-[var(--text-primary)]">
+                Governance & Infra Health
+              </h3>
+              <Badge variant={data.langfuse.configured ? "success" : "neutral"}>
+                {data.langfuse.configured ? "Langfuse On" : "Local Mode"}
+              </Badge>
+            </div>
+            <div className="grid grid-cols-2 gap-2.5 text-xs">
+              <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3">
+                <div className="text-[11px] text-[var(--text-muted)]">Connections</div>
+                <div className="mt-1 text-lg font-semibold text-[var(--text-primary)]">
+                  {connectionsCount}
+                </div>
+              </div>
+              <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3">
+                <div className="text-[11px] text-[var(--text-muted)]">Verified Models</div>
+                <div className="mt-1 text-lg font-semibold text-emerald-500">
+                  {verifiedModelsCount}
+                  <span className="text-xs font-normal text-[var(--text-muted)]">
+                    /{totalModelsCount}
+                  </span>
+                </div>
+              </div>
+              <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3">
+                <div className="text-[11px] text-[var(--text-muted)]">Audit Events</div>
+                <div className="mt-1 text-lg font-semibold text-[var(--text-primary)]">
+                  {auditEventsCount}
+                </div>
+              </div>
+              <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3">
+                <div className="text-[11px] text-[var(--text-muted)]">Reservations</div>
+                <div className="mt-1 text-lg font-semibold text-[var(--text-primary)]">
+                  {Object.values(data.reservation_states).reduce((a, b) => a + b, 0)}
+                </div>
               </div>
             </div>
-            <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3">
-              <div className="text-[11px] text-[var(--text-muted)]">Verified Models</div>
-              <div className="mt-1 text-lg font-semibold text-emerald-500">
-                {verifiedModelsCount}
-                <span className="text-xs font-normal text-[var(--text-muted)]">
-                  /{totalModelsCount}
+          </div>
+
+          <div className="mt-4 space-y-3 border-t border-[var(--border-subtle)] pt-3 text-xs">
+            <div className="space-y-1">
+              <div className="flex justify-between text-[11px]">
+                <span className="text-[var(--text-muted)]">Gateway Success vs Errors</span>
+                <span className="font-mono text-[var(--text-primary)]">
+                  {kpis.success_count} ok / {kpis.error_count} err
                 </span>
               </div>
-            </div>
-            <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3">
-              <div className="text-[11px] text-[var(--text-muted)]">Audit Events</div>
-              <div className="mt-1 text-lg font-semibold text-[var(--text-primary)]">
-                {auditEventsCount}
+              <div className="flex h-2 w-full overflow-hidden rounded-full bg-[var(--bg-muted)]">
+                <div
+                  className="h-full bg-emerald-500"
+                  style={{ width: `${kpis.success_rate_pct}%` }}
+                />
+                <div
+                  className="h-full bg-rose-500"
+                  style={{ width: `${Math.max(0, 100 - kpis.success_rate_pct)}%` }}
+                />
               </div>
             </div>
-            <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3">
-              <div className="text-[11px] text-[var(--text-muted)]">Reservations</div>
-              <div className="mt-1 text-lg font-semibold text-[var(--text-primary)]">
-                {Object.values(data.reservation_states).reduce((a, b) => a + b, 0)}
+            {Object.keys(data.reservation_states).length > 0 && (
+              <div className="flex flex-wrap gap-1.5">
+                {Object.entries(data.reservation_states).map(([st, cnt]) => (
+                  <Badge key={st} variant={st === "SETTLED" ? "success" : "info"}>
+                    {st}: {cnt}
+                  </Badge>
+                ))}
               </div>
-            </div>
+            )}
           </div>
-          {Object.keys(data.reservation_states).length > 0 && (
-            <div className="mt-3 flex flex-wrap gap-1.5">
-              {Object.entries(data.reservation_states).map(([st, cnt]) => (
-                <Badge key={st} variant={st === "SETTLED" ? "success" : "info"}>
-                  {st}: {cnt}
-                </Badge>
-              ))}
-            </div>
-          )}
         </Card>
       </div>
     </div>
