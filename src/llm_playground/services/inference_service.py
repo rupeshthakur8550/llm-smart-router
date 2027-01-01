@@ -86,6 +86,23 @@ class DecisionContext:
 
 
 @dataclass(frozen=True, slots=True)
+class RouteExplanation:
+    """Non-secret routing explainability summary for headers and telemetry."""
+
+    selected_model: str
+    provider_code: str
+    source: str
+    routing_profile: str
+    task: str
+    tier: str
+    role: str
+    fallback_count: int
+    final_score: float | None = None
+    selection_reason: str = "explicit_or_default"
+    score_breakdown: dict[str, float] | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class RouteDecision:
     """Immutable route decision shared across policy, cache, execution, stream, and settlement."""
 
@@ -102,6 +119,7 @@ class RouteDecision:
     context: DecisionContext | None = None
     primary: RankedExecutionCandidate | None = None
     ranked_fallbacks: tuple[RankedExecutionCandidate, ...] = ()
+    explanation: RouteExplanation | None = None
     created_at: datetime | None = None
 
 
@@ -847,6 +865,36 @@ class InferenceService:
         ranked_fallbacks: tuple[RankedExecutionCandidate, ...] = (),
         created_at: datetime | None = None,
     ) -> RouteDecision:
+        source = "saved_connection" if record is not None else "env_bootstrap"
+        provider_code = record.provider_code if record is not None else _ENV_PROVIDER
+        routing_profile = context.routing_profile if context is not None else "auto"
+        explanation = RouteExplanation(
+            selected_model=model,
+            provider_code=provider_code,
+            source=source,
+            routing_profile=routing_profile,
+            task=task,
+            tier=tier,
+            role=role,
+            fallback_count=len(fallbacks),
+            final_score=round(primary.final_score, 4) if primary is not None else None,
+            selection_reason=(
+                primary.selection_reason
+                if primary is not None
+                else f"profile={routing_profile};source={source}"
+            ),
+            score_breakdown=(
+                {
+                    "quality": round(primary.quality_score, 4),
+                    "cost": round(primary.cost_score, 4),
+                    "latency": round(primary.latency_score, 4),
+                    "reliability": round(primary.reliability_score, 4),
+                    "capability": round(primary.capability_score, 4),
+                }
+                if primary is not None
+                else None
+            ),
+        )
         if record is not None:
             return RouteDecision(
                 model=model,
@@ -862,6 +910,7 @@ class InferenceService:
                 context=context,
                 primary=primary,
                 ranked_fallbacks=ranked_fallbacks,
+                explanation=explanation,
                 created_at=created_at,
             )
         return RouteDecision(
@@ -878,6 +927,7 @@ class InferenceService:
             context=context,
             primary=primary,
             ranked_fallbacks=ranked_fallbacks,
+            explanation=explanation,
             created_at=created_at,
         )
 

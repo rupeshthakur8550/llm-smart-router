@@ -19,6 +19,7 @@ class PolicyScope:
     max_output_tokens: int | None = None
     max_cost_micro_usd: int | None = None
     force_prompt_policy: str | None = None
+    force_intelligence_policy: str | None = None
     allow_caching: bool = True
 
 
@@ -38,6 +39,8 @@ class EffectivePolicy:
     max_output_tokens: int | None
     max_cost_micro_usd: int | None
     allow_caching: bool
+    intelligence_policy: str = "standard"
+    compression_enabled: bool = False
 
     def fingerprint(self) -> str:
         """Invalidate cached decisions when any effective restriction changes."""
@@ -66,6 +69,7 @@ def resolve_effective_policy(
     *,
     key_record: VirtualKeyRecord | None,
     requested_prompt_policy: str | None = None,
+    requested_intelligence_policy: str | None = None,
     requested_routing_profile: str = "auto",
     platform_policy: PolicyScope | None = None,
     tenant_policy: PolicyScope | None = None,
@@ -88,6 +92,7 @@ def resolve_effective_policy(
     max_cost = key_record.max_cost_micro_usd if key_record else None
     allow_caching = True
     forced_prompt: str | None = None
+    forced_intel: str | None = None
 
     for scope in scopes:
         allowed_models = _intersect(allowed_models, scope.allowed_models)
@@ -106,6 +111,10 @@ def resolve_effective_policy(
             )
         ):
             forced_prompt = scope.force_prompt_policy
+        if scope.force_intelligence_policy in ("off", "standard", "compress") and (
+            forced_intel is None or scope.force_intelligence_policy == "off"
+        ):
+            forced_intel = scope.force_intelligence_policy
 
     if allowed_models == () or allowed_providers == () or allowed_profiles == ():
         raise HTTPException(status_code=403, detail="Effective policy denies this request.")
@@ -113,9 +122,28 @@ def resolve_effective_policy(
     key_policy = key_record.prompt_policy if key_record else "raw"
     mandated_prompt = forced_prompt or (key_policy if key_policy != "raw" else None)
     effective_prompt_policy = mandated_prompt or (requested_prompt_policy or "raw")
-    rewrite_enabled = mandated_prompt is not None or (
-        effective_prompt_policy != "raw" and requested_routing_profile != "raw"
-    )
+
+    if forced_intel is not None:
+        effective_intel = forced_intel
+    elif requested_intelligence_policy in ("off", "standard", "compress"):
+        effective_intel = requested_intelligence_policy
+    elif requested_routing_profile == "raw" and mandated_prompt is None:
+        effective_intel = "off"
+    else:
+        effective_intel = "standard"
+
+    if effective_intel == "off":
+        rewrite_enabled = False
+        compression_enabled = False
+    elif effective_intel == "compress":
+        rewrite_enabled = True
+        compression_enabled = True
+    else:
+        rewrite_enabled = mandated_prompt is not None or (
+            effective_prompt_policy != "raw" and requested_routing_profile != "raw"
+        )
+        compression_enabled = False
+
     effective_profile = requested_routing_profile
     if allowed_profiles is not None and effective_profile not in allowed_profiles:
         raise HTTPException(status_code=403, detail="Routing profile is not permitted.")
@@ -133,4 +161,6 @@ def resolve_effective_policy(
         max_output_tokens=max_out,
         max_cost_micro_usd=max_cost,
         allow_caching=allow_caching,
+        intelligence_policy=effective_intel,
+        compression_enabled=compression_enabled,
     )

@@ -23,7 +23,10 @@ from llm_playground.helpers.query_router import (
     infer_model_tier,
     tier_weight,
 )
-from llm_playground.intelligence.query_rewriter import rewrite_query_adaptively
+from llm_playground.intelligence.query_rewriter import (
+    compress_prompt_losslessly,
+    rewrite_query_adaptively,
+)
 from llm_playground.prompts.composer import compose_messages
 from llm_playground.prompts.registry import PROMPT_PROFILES
 from llm_playground.routers.deps import (
@@ -197,6 +200,7 @@ async def create_chat_completion(
     effective_policy_obj = resolve_effective_policy(
         key_record=key_record,
         requested_prompt_policy=payload.prompt_policy,
+        requested_intelligence_policy=payload.intelligence_policy,
         requested_routing_profile=payload.routing_profile,
         platform_policy=p_scope,
         tenant_policy=t_scope,
@@ -207,8 +211,12 @@ async def create_chat_completion(
         raw_messages,
         enabled=effective_policy_obj.rewrite_enabled,
     )
+    compress_result = compress_prompt_losslessly(
+        rewrite_result.messages,
+        enabled=effective_policy_obj.compression_enabled,
+    )
     effective_messages, effective_max_tokens, applied_profile, policy_applied = compose_messages(
-        messages=rewrite_result.messages,
+        messages=compress_result.messages,
         role_id=selected_role,
         prompt_policy=effective_policy,
         requested_max_tokens=payload.max_tokens,
@@ -438,6 +446,17 @@ async def create_chat_completion(
             response.headers["X-Routed-Role"] = selected_role
             response.headers["X-Prompt-Policy-Applied"] = str(policy_applied).lower()
             response.headers["X-Query-Rewritten"] = str(rewrite_result.rewritten).lower()
+            response.headers["X-Intelligence-Policy"] = effective_policy_obj.intelligence_policy
+            response.headers["X-Prompt-Compressed"] = str(compress_result.applied).lower()
+            response.headers["X-Tokens-Saved-Est"] = str(
+                max(0, rewrite_result.original_tokens - rewrite_result.rewritten_tokens)
+                + compress_result.tokens_saved
+            )
+            response.headers["X-Route-Reason"] = (
+                decision.explanation.selection_reason
+                if decision.explanation
+                else f"profile={payload.routing_profile}"
+            )
             response.headers["X-Routed-Model"] = cached.model
             response.headers["X-Cache"] = "HIT"
             obs.record_llm_generation(
@@ -637,6 +656,17 @@ async def create_chat_completion(
     response.headers["X-Routed-Role"] = selected_role
     response.headers["X-Prompt-Policy-Applied"] = str(policy_applied).lower()
     response.headers["X-Query-Rewritten"] = str(rewrite_result.rewritten).lower()
+    response.headers["X-Intelligence-Policy"] = effective_policy_obj.intelligence_policy
+    response.headers["X-Prompt-Compressed"] = str(compress_result.applied).lower()
+    response.headers["X-Tokens-Saved-Est"] = str(
+        max(0, rewrite_result.original_tokens - rewrite_result.rewritten_tokens)
+        + compress_result.tokens_saved
+    )
+    response.headers["X-Route-Reason"] = (
+        decision.explanation.selection_reason
+        if decision.explanation
+        else f"profile={payload.routing_profile}"
+    )
     response.headers["X-Routed-Model"] = result.model
     response.headers["X-Cache"] = "MISS"
     response.headers["X-Usage-Source"] = UsageSource.PROVIDER_REPORTED.value

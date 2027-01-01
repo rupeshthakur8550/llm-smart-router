@@ -18,6 +18,7 @@ class ChatCompletionRequest(BaseModel):
     stream: bool = False
     user: str | None = Field(default=None, max_length=128)
     prompt_policy: Literal["raw", "concise", "role_concise"] | None = None
+    intelligence_policy: Literal["off", "standard", "compress"] | None = None
     prompt_profile: str | None = Field(default=None, max_length=64)
     routing_profile: Literal[
         "auto", "fast", "economy", "quality", "reasoning", "private", "raw"
