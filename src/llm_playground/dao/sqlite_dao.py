@@ -1329,6 +1329,55 @@ class SqliteDAO:
             ).fetchall()
             return [_row_to_usage_log(row) for row in rows]
 
+    def list_usage_logs_filtered(
+        self, *, tenant_id: str | None = None, limit: int = 500
+    ) -> list[UsageLogRecord]:
+        capped = max(1, min(limit, 2000))
+        with self._db.lock:
+            if tenant_id is not None:
+                rows = self._db.conn.execute(
+                    "SELECT * FROM usage_logs WHERE tenant_id = ? ORDER BY created_at DESC LIMIT ?",
+                    (tenant_id, capped),
+                ).fetchall()
+            else:
+                rows = self._db.conn.execute(
+                    "SELECT * FROM usage_logs ORDER BY created_at DESC LIMIT ?",
+                    (capped,),
+                ).fetchall()
+            return [_row_to_usage_log(row) for row in rows]
+
+    def list_reservation_summaries(
+        self, *, tenant_id: str | None = None, limit: int = 200
+    ) -> list[dict[str, object]]:
+        capped = max(1, min(limit, 1000))
+        with self._db.lock:
+            if tenant_id is not None:
+                rows = self._db.conn.execute(
+                    """
+                    SELECT r.id, r.request_id, r.virtual_key_id, r.user_id,
+                           r.reserved_micro_usd, r.reserved_tokens, r.status,
+                           r.created_at, r.expires_at, vk.tenant_id, vk.project_id, vk.key_prefix
+                    FROM usage_reservations r
+                    JOIN virtual_keys vk ON vk.id = r.virtual_key_id
+                    WHERE vk.tenant_id = ?
+                    ORDER BY r.created_at DESC LIMIT ?
+                    """,
+                    (tenant_id, capped),
+                ).fetchall()
+            else:
+                rows = self._db.conn.execute(
+                    """
+                    SELECT r.id, r.request_id, r.virtual_key_id, r.user_id,
+                           r.reserved_micro_usd, r.reserved_tokens, r.status,
+                           r.created_at, r.expires_at, vk.tenant_id, vk.project_id, vk.key_prefix
+                    FROM usage_reservations r
+                    JOIN virtual_keys vk ON vk.id = r.virtual_key_id
+                    ORDER BY r.created_at DESC LIMIT ?
+                    """,
+                    (capped,),
+                ).fetchall()
+            return [dict(row) for row in rows]
+
     def create_revocation_request(self, record: RevocationRequestRecord) -> RevocationRequestRecord:
         with self._db.lock:
             self._db.conn.execute(

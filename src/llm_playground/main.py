@@ -4,11 +4,13 @@ import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
+from pathlib import Path
 from uuid import uuid4
 
 from fastapi import FastAPI, Request
 from fastapi.exception_handlers import http_exception_handler
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
+from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from llm_playground.api.client_registry import provider_client_registry
@@ -18,6 +20,7 @@ from llm_playground.db.postgres import EXPECTED_POSTGRES_SCHEMA_REVISION
 from llm_playground.helpers.observability import configure_logging
 from llm_playground.middleware.body_limit import BodySizeLimitMiddleware
 from llm_playground.middleware.request_id import RequestContextMiddleware, get_current_request_id
+from llm_playground.routers.admin_analytics import router as admin_analytics_router
 from llm_playground.routers.audit import router as audit_router
 from llm_playground.routers.completions import router as completions_router
 from llm_playground.routers.connections import router as connections_router
@@ -159,6 +162,7 @@ app.include_router(connections_router)
 app.include_router(models_router)
 app.include_router(keys_router)
 app.include_router(audit_router)
+app.include_router(admin_analytics_router)
 app.include_router(completions_router)
 
 
@@ -215,3 +219,36 @@ async def readiness_check() -> Response:
         status_code=status_code,
         content={"status": "ready" if ready else "not_ready", "checks": checks},
     )
+
+
+def _resolve_dashboard_dir() -> Path | None:
+    candidates = [
+        Path("/app/dashboard_dist"),
+        Path(__file__).resolve().parents[2] / "dashboard" / "dist",
+    ]
+    for candidate in candidates:
+        if (candidate / "index.html").is_file():
+            return candidate
+    return None
+
+
+_DASHBOARD_DIR = _resolve_dashboard_dir()
+if _DASHBOARD_DIR is not None:
+    _assets_dir = _DASHBOARD_DIR / "assets"
+    if _assets_dir.is_dir():
+        app.mount(
+            "/dashboard/assets",
+            StaticFiles(directory=str(_assets_dir)),
+            name="dashboard-assets",
+        )
+
+    @app.get("/", include_in_schema=False)
+    async def root_redirect() -> RedirectResponse:
+        return RedirectResponse(url="/dashboard/")
+
+    @app.get("/dashboard", include_in_schema=False)
+    @app.get("/dashboard/", include_in_schema=False)
+    @app.get("/dashboard/{full_path:path}", include_in_schema=False)
+    async def serve_dashboard(full_path: str = "") -> FileResponse:
+        _ = full_path
+        return FileResponse(_DASHBOARD_DIR / "index.html")

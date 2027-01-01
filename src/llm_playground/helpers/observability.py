@@ -1,5 +1,7 @@
 import json
 import logging
+import threading
+from collections import deque
 from collections.abc import Iterator
 from contextlib import contextmanager, suppress
 from datetime import UTC, datetime
@@ -120,6 +122,28 @@ class ObservabilityManager:
             description="Distributed concurrency/lock acquisition wait time in milliseconds",
         )
         self._langfuse = self._init_langfuse(settings)
+        self._recent_traces: deque[dict[str, object]] = deque(maxlen=2000)
+        self._traces_lock = threading.Lock()
+
+    @property
+    def langfuse_configured(self) -> bool:
+        return self._langfuse is not None
+
+    @property
+    def langfuse_host(self) -> str:
+        return self._settings.langfuse_host
+
+    def get_recent_traces(
+        self, *, tenant_id: str | None = None, limit: int = 200
+    ) -> list[dict[str, object]]:
+        """Return newest-first non-secret trace telemetry events for the admin dashboard."""
+        capped = max(1, min(limit, 1000))
+        with self._traces_lock:
+            items = list(self._recent_traces)
+        if tenant_id is not None:
+            items = [item for item in items if item.get("tenant_id") == tenant_id]
+        items.reverse()
+        return items[:capped]
 
     @staticmethod
     def _init_otel(settings: Settings) -> trace.Tracer:
@@ -268,12 +292,32 @@ class ObservabilityManager:
             "latency_ms": round(latency_ms, 2),
             "status": status,
         }
+        span_ctx = None
         with suppress(Exception):
             span = trace.get_current_span()
-            if span and span.is_recording():
-                for key, val in fields.items():
-                    if isinstance(val, (str, bool, int, float)):
-                        span.set_attribute(f"llm.{key}", val)
+            if span:
+                ctx = span.get_span_context()
+                if ctx and ctx.is_valid:
+                    span_ctx = ctx
+                if span.is_recording():
+                    for key, val in fields.items():
+                        if isinstance(val, (str, bool, int, float)):
+                            span.set_attribute(f"llm.{key}", val)
+
+        req_id = get_current_request_id()
+        trace_id_hex = format(span_ctx.trace_id, "032x") if span_ctx else req_id
+        span_id_hex = format(span_ctx.span_id, "016x") if span_ctx else ""
+
+        trace_entry: dict[str, object] = {
+            **fields,
+            "timestamp": datetime.now(UTC).isoformat(),
+            "request_id": req_id,
+            "trace_id": trace_id_hex,
+            "span_id": span_id_hex,
+            "langfuse_trace_id": trace_id_hex,
+        }
+        with self._traces_lock:
+            self._recent_traces.append(trace_entry)
 
         with suppress(Exception):
             metric_attrs = _sanitize_metric_attrs(
@@ -294,5 +338,6 @@ class ObservabilityManager:
             with suppress(Exception):
                 self._langfuse.create_event(  # type: ignore[attr-defined]
                     name="llm.generation",
+                    trace_id=trace_id_hex or None,
                     metadata=fields,
                 )
