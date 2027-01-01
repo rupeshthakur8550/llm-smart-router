@@ -174,3 +174,34 @@ export function BifrostLogo({
     </svg>
   );
 }
+
+export function BifrostWordmark({ compact = false }: { compact?: boolean }) {
+  return (
+    <span
+      className={`font-display inline-flex items-start font-semibold tracking-wide ${
+        compact ? "text-sm" : "text-[15px]"
+      }`}
+    >
+      <span className="text-[var(--text-primary)]">LLM-</span>
+      <span className="bg-gradient-to-r from-sky-400 via-indigo-400 to-purple-500 bg-clip-text text-transparent">
+        Bifrost
+      </span>
+      <svg
+        viewBox="0 0 24 24"
+        fill="none"
+        className={`-mt-1 ml-0.5 shrink-0 ${compact ? "h-3 w-3" : "h-3.5 w-3.5"}`}
+      >
+        <defs>
+          <linearGradient id="bf-star" x1="0" y1="0" x2="24" y2="24" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stopColor="#38bdf8" />
+            <stop offset="100%" stopColor="#a855f7" />
+          </linearGradient>
+        </defs>
+        <path
+          d="M12 2 L14.4 9.6 L22 12 L14.4 14.4 L12 22 L9.6 14.4 L2 12 L9.6 9.6 Z"
+          fill="url(#bf-star)"
+        />
+      </svg>
+    </span>
+  );
+}

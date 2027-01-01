@@ -17,7 +17,12 @@ import {
   FiUsers
 } from "react-icons/fi";
 import { FiX } from "react-icons/fi";
-import { BifrostLogo, LOGO_VARIANTS, type LogoVariant } from "./components/BifrostLogo";
+import {
+  BifrostLogo,
+  BifrostWordmark,
+  LOGO_VARIANTS,
+  type LogoVariant
+} from "./components/BifrostLogo";
 import { apiFetch, loadAuth, saveAuth, type AuthConfig } from "./api";
 import { OverviewView } from "./components/OverviewView";
 import { CallersView } from "./components/CallersView";
@@ -207,15 +212,10 @@ export function App() {
             <div className="flex items-center gap-3.5">
               <BifrostLogo variant={logoVariant} className="h-12 w-12 shrink-0" />
               <div>
-                <h1 className="font-display flex items-center gap-2 text-xl font-bold tracking-tight text-[var(--text-primary)]">
-                  <span className="rounded-md bg-[var(--bg-muted)] px-1.5 py-0.5 font-mono text-[11px] font-semibold uppercase tracking-widest text-[var(--text-secondary)]">
-                    LLM
-                  </span>
-                  <span className="bg-gradient-to-r from-violet-500 via-sky-500 to-emerald-500 bg-clip-text text-transparent">
-                    Bifröst
-                  </span>
+                <h1 className="leading-none">
+                  <BifrostWordmark />
                 </h1>
-                <p className="mt-0.5 text-xs text-[var(--text-muted)]">
+                <p className="mt-1.5 text-xs text-[var(--text-muted)]">
                   Sign in with Management Key or OIDC Bearer JWT
                 </p>
               </div>
@@ -291,22 +291,10 @@ export function App() {
                 type="button"
                 onClick={() => setLogoModalOpen(true)}
                 title="Click to preview 6 logo variants"
-                className="flex items-center gap-2.5 text-left transition hover:opacity-85"
+                className="flex items-center gap-2 text-left transition hover:opacity-85"
               >
-                <BifrostLogo variant={logoVariant} className="h-8 w-8 shrink-0" />
-                <div className="leading-none">
-                  <div className="font-display flex items-center gap-1.5 text-[17px] font-bold tracking-tight">
-                    <span className="rounded bg-[var(--bg-muted)] px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-widest text-[var(--text-secondary)]">
-                      LLM
-                    </span>
-                    <span className="bg-gradient-to-r from-violet-500 via-sky-500 to-emerald-500 bg-clip-text text-transparent">
-                      Bifröst
-                    </span>
-                  </div>
-                  <div className="mt-1 font-mono text-[9px] uppercase tracking-[0.2em] text-[var(--text-muted)]">
-                    Smart Router
-                  </div>
-                </div>
+                <BifrostLogo variant={logoVariant} className="h-7 w-7 shrink-0" />
+                <BifrostWordmark compact />
               </button>
             )}
             <button
@@ -427,11 +415,9 @@ export function App() {
                   title="Click to preview 6 logo variants"
                   className="flex items-center gap-2 border-r border-[var(--border-subtle)] pr-3.5 transition hover:opacity-85"
                 >
-                  <BifrostLogo variant={logoVariant} className="h-8 w-8 shrink-0" />
-                  <span className="font-display hidden text-sm font-bold tracking-tight sm:inline">
-                    <span className="bg-gradient-to-r from-violet-500 via-sky-500 to-emerald-500 bg-clip-text text-transparent">
-                      Bifröst
-                    </span>
+                  <BifrostLogo variant={logoVariant} className="h-7 w-7 shrink-0" />
+                  <span className="hidden sm:inline">
+                    <BifrostWordmark compact />
                   </span>
                 </button>
               )}
