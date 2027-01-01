@@ -32,6 +32,7 @@ from llm_playground.helpers.query_router import (
 )
 from llm_playground.helpers.response_cache import TTLCache
 from llm_playground.helpers.security import SecurityError, assert_public_egress
+from llm_playground.intelligence.bandit_router import ContextualBanditRouter
 from llm_playground.intelligence.model_ranker import (
     RANKING_VERSION,
     ExecutionCandidate,
@@ -45,6 +46,7 @@ from llm_playground.intelligence.provider_ranker import (
     rank_provider_connections,
 )
 from llm_playground.intelligence.query_rewriter import REWRITE_VERSION
+from llm_playground.intelligence.semantic_cache import SemanticResponseCache, SemanticScope
 from llm_playground.intelligence.shadow_router import ShadowRouter
 from llm_playground.schemas.completions import (
     ChatCompletionChoice,
@@ -160,6 +162,8 @@ class InferenceService:
         operational_tracker: OperationalTelemetryTracker | None = None,
         shadow_router: ShadowRouter | None = None,
         use_pareto: bool = False,
+        semantic_cache: SemanticResponseCache | None = None,
+        bandit_router: ContextualBanditRouter | None = None,
     ) -> None:
         self._store = dao
         self._connection_service = connection_service
@@ -169,6 +173,16 @@ class InferenceService:
         self._operational_tracker = operational_tracker or OperationalTelemetryTracker()
         self._shadow_router = shadow_router
         self._use_pareto = use_pareto
+        self._semantic_cache = semantic_cache or (
+            SemanticResponseCache(similarity_threshold=settings.semantic_cache_threshold)
+            if settings.semantic_cache_enabled
+            else None
+        )
+        self._bandit_router = bandit_router or (
+            ContextualBanditRouter(exploration_rate=settings.bandit_exploration_rate)
+            if settings.bandit_exploration_rate > 0.0
+            else None
+        )
 
     def _select_connection(
         self,
@@ -176,6 +190,8 @@ class InferenceService:
         model: str,
         connection_id: UUID | None,
         tenant_id: str,
+        project_id: str = "default",
+        authorization_scope: str = "",
         allowed_providers: list[str] | None,
     ) -> ConnectionRecord | None:
         """Pick the saved connection serving `model`; None means the .env bootstrap provider.
@@ -277,6 +293,8 @@ class InferenceService:
         model: str,
         connection_id: UUID | None,
         tenant_id: str,
+        project_id: str = "default",
+        authorization_scope: str = "",
         allowed_providers: list[str] | None,
     ) -> tuple[BaseLLMProvider, str, str]:
         """Return (adapter, provider_code, circuit_key). Sync: call via asyncio.to_thread."""
@@ -671,7 +689,13 @@ class InferenceService:
                 frontier = pareto_frontier(ranked)
                 primary_cand = frontier[0] if frontier else ranked[0]
             else:
-                primary_cand = ranked[0]
+                primary_cand = (
+                    self._bandit_router.select_candidate(
+                        task=resolved_intent.task, candidates=ranked
+                    )
+                    if self._bandit_router is not None
+                    else ranked[0]
+                )
             if self._shadow_router is not None:
                 self._shadow_router.evaluate_shadow(
                     task=resolved_intent.task,
@@ -813,6 +837,8 @@ class InferenceService:
         eligible_records: list,
         connection_id: UUID | None,
         tenant_id: str,
+        project_id: str = "default",
+        authorization_scope: str = "",
         allowed_providers: list[str] | None,
     ) -> ConnectionRecord | None:
         if connection_id is not None:
@@ -960,6 +986,8 @@ class InferenceService:
         model: str,
         connection_id: UUID | None,
         tenant_id: str,
+        project_id: str = "default",
+        authorization_scope: str = "",
         allowed_providers: list[str] | None,
     ) -> None:
         """Reject forbidden, unknown, or cross-tenant targets before any reservation."""
@@ -1007,6 +1035,23 @@ class InferenceService:
         cached = self._cache.get(cache_key)
         if isinstance(cached, ChatCompletionResponse):
             return cached, cache_key
+        if self._semantic_cache is not None and len(messages) == 1:
+            q_text = messages[0].get("content", "")
+            scope = SemanticScope(
+                tenant_id=tenant_id,
+                project_id=project_id,
+                authorization_scope=authorization_scope,
+                effective_policy_fingerprint=(
+                    decision.context.effective_policy_fingerprint
+                    if decision and decision.context
+                    else ""
+                ),
+                model=target_model,
+                routing_profile=payload.routing_profile,
+            )
+            sem_cached, _ = self._semantic_cache.lookup(scope=scope, query_text=q_text)
+            if isinstance(sem_cached, ChatCompletionResponse):
+                return sem_cached, cache_key
         return None, cache_key
 
     @staticmethod
@@ -1049,6 +1094,8 @@ class InferenceService:
         target_model: str,
         cache_key: str,
         tenant_id: str,
+        project_id: str = "default",
+        authorization_scope: str = "",
         allowed_providers: list[str] | None,
         messages: list[dict[str, str]],
         max_tokens: int | None,
@@ -1174,6 +1221,26 @@ class InferenceService:
                 target_cache_key = ""
             if target_cache_key:
                 await asyncio.to_thread(self._cache.set, target_cache_key, response)
+                if self._semantic_cache is not None and len(messages) == 1:
+                    scope = SemanticScope(
+                        tenant_id=tenant_id,
+                        project_id=project_id,
+                        authorization_scope=authorization_scope,
+                        effective_policy_fingerprint=(
+                            decision.context.effective_policy_fingerprint
+                            if decision and decision.context
+                            else ""
+                        ),
+                        model=response.model,
+                        routing_profile=payload.routing_profile,
+                    )
+                    await asyncio.to_thread(
+                        self._semantic_cache.store,
+                        cache_key=target_cache_key,
+                        scope=scope,
+                        query_text=messages[0].get("content", ""),
+                        response=response,
+                    )
         return response, provider_code
 
     async def open_stream(
@@ -1182,6 +1249,8 @@ class InferenceService:
         *,
         target_model: str,
         tenant_id: str,
+        project_id: str = "default",
+        authorization_scope: str = "",
         allowed_providers: list[str] | None,
         messages: list[dict[str, str]],
         max_tokens: int | None,
@@ -1250,6 +1319,8 @@ class InferenceService:
         payload: EmbeddingRequest,
         *,
         tenant_id: str,
+        project_id: str = "default",
+        authorization_scope: str = "",
         allowed_providers: list[str] | None,
         decision: RouteDecision | None = None,
     ) -> tuple[EmbeddingResponse, str]:

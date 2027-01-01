@@ -619,6 +619,8 @@ async def create_chat_completion(
                             target_model=resolved_model,
                             cache_key=cache_key,
                             tenant_id=tenant_id,
+                            project_id=project_id,
+                            authorization_scope=str(key_record.id) if key_record else "anonymous",
                             allowed_providers=allowed_providers,
                             messages=effective_messages,
                             max_tokens=effective_max_tokens,
