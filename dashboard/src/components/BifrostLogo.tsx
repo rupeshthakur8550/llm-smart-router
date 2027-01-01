@@ -2,7 +2,7 @@ export type LogoVariant = "v1" | "v2" | "v3" | "v4" | "v5" | "v6";
 
 export const LOGO_VARIANTS: Array<{ id: LogoVariant; name: string; desc: string }> = [
   { id: "v1", name: "V1 · Classic Circuit", desc: "Bold navy-to-teal converging nodes" },
-  { id: "v2", name: "V2 · Bifröst Prism", desc: "Multi-spectrum bridge gradient" },
+  { id: "v2", name: "V2 · Bifröst Prism", desc: "4-color rainbow bridge converging" },
   { id: "v3", name: "V3 · Precision Thin", desc: "Sleek fine-line circuit traces" },
   { id: "v4", name: "V4 · Squircle Badge", desc: "App-icon badge with white knockout" },
   { id: "v5", name: "V5 · Dual-Tone Fork", desc: "Two-tone outer chevron & inner fork" },
@@ -87,7 +87,64 @@ export function BifrostLogo({
     );
   }
 
-  const gradId = variant === "v2" ? "bf-v2" : variant === "v6" ? "bf-v6" : "bf-v1";
+  if (variant === "v2") {
+    return (
+      <svg viewBox="0 0 64 64" fill="none" className={className}>
+        <defs>
+          <linearGradient id="bf-v2-top" x1="20" y1="12" x2="56" y2="32" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stopColor="#8b5cf6" />
+            <stop offset="100%" stopColor="#0ea5e9" />
+          </linearGradient>
+          <linearGradient id="bf-v2-bot" x1="20" y1="52" x2="56" y2="32" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stopColor="#f59e0b" />
+            <stop offset="100%" stopColor="#10b981" />
+          </linearGradient>
+          <linearGradient id="bf-v2-mid" x1="10" y1="32" x2="55" y2="32" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stopColor="#0ea5e9" />
+            <stop offset="55%" stopColor="#10b981" />
+            <stop offset="100%" stopColor="#f59e0b" />
+          </linearGradient>
+        </defs>
+        {/* Top outer arm: Violet -> Sky */}
+        <path
+          d="M26 12 L56 32"
+          stroke="url(#bf-v2-top)"
+          strokeWidth="5.5"
+          strokeLinecap="round"
+        />
+        {/* Bottom outer arm: Amber -> Emerald */}
+        <path
+          d="M26 52 L56 32"
+          stroke="url(#bf-v2-bot)"
+          strokeWidth="5.5"
+          strokeLinecap="round"
+        />
+        {/* Upper inner arm: Sky -> Center spine */}
+        <path
+          d="M13 24 H25 L33 32 H53"
+          stroke="url(#bf-v2-mid)"
+          strokeWidth="5.2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+        {/* Lower inner arm: Emerald -> Center */}
+        <path
+          d="M19 40 H25 L33 32"
+          stroke="#10b981"
+          strokeWidth="5.2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+        {/* 4 distinct Bifröst nodes */}
+        <circle cx="24" cy="12" r="5" fill="var(--bg-card)" stroke="#8b5cf6" strokeWidth="4.2" />
+        <circle cx="10" cy="24" r="5" fill="var(--bg-card)" stroke="#0ea5e9" strokeWidth="4.2" />
+        <circle cx="16" cy="40" r="5" fill="var(--bg-card)" stroke="#10b981" strokeWidth="4.2" />
+        <circle cx="24" cy="52" r="5" fill="var(--bg-card)" stroke="#f59e0b" strokeWidth="4.2" />
+      </svg>
+    );
+  }
+
+  const gradId = variant === "v6" ? "bf-v6" : "bf-v1";
   const strokeRef = variant === "v6" ? "currentColor" : `url(#${gradId})`;
 
   return (

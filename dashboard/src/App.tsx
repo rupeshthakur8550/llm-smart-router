@@ -88,7 +88,7 @@ export function App() {
     } catch {
       // ignore
     }
-    return "v1";
+    return "v2";
   });
   const [logoModalOpen, setLogoModalOpen] = useState(false);
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({
