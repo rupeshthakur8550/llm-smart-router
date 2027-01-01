@@ -4,8 +4,11 @@ from collections.abc import Iterator
 from contextlib import contextmanager, suppress
 from datetime import UTC, datetime
 
-from opentelemetry import trace
+from opentelemetry import metrics, trace
+from opentelemetry.exporter.otlp.proto.http.metric_exporter import OTLPMetricExporter
 from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
+from opentelemetry.sdk.metrics import MeterProvider
+from opentelemetry.sdk.metrics.export import MetricReader, PeriodicExportingMetricReader
 from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor
@@ -14,6 +17,20 @@ from llm_playground.config import Settings
 from llm_playground.middleware.request_id import get_current_request_id
 
 logger = logging.getLogger("llm_playground.observability")
+
+_ALLOWED_METRIC_ATTRS: frozenset[str] = frozenset(
+    {
+        "endpoint",
+        "workload",
+        "provider",
+        "outcome",
+        "backend",
+        "operation",
+        "lock_scope",
+        "cache_hit",
+    }
+)
+_MAX_ATTR_LEN = 64
 
 
 class _JsonLogFormatter(logging.Formatter):
@@ -49,24 +66,112 @@ def configure_logging(level: str = "INFO") -> None:
     pkg_logger.propagate = False
 
 
+def _sanitize_metric_attrs(attrs: dict[str, object] | None) -> dict[str, str | bool]:
+    """Keep only allowlisted, bounded low-cardinality attributes for metrics."""
+    if not attrs:
+        return {}
+    clean: dict[str, str | bool] = {}
+    for key, val in attrs.items():
+        if key not in _ALLOWED_METRIC_ATTRS:
+            continue
+        if isinstance(val, bool):
+            clean[key] = val
+        elif isinstance(val, str):
+            clean[key] = val[:_MAX_ATTR_LEN] or "unknown"
+    return clean
+
+
 class ObservabilityManager:
     """Unified OpenTelemetry (SigNoz/OTLP) + Langfuse + structured-log telemetry."""
 
-    def __init__(self, settings: Settings) -> None:
+    def __init__(
+        self,
+        settings: Settings,
+        *,
+        metric_reader: MetricReader | None = None,
+    ) -> None:
         configure_logging(settings.log_level)
         self._settings = settings
         self._tracer = self._init_otel(settings)
+        self._meter = self._init_metrics(settings, metric_reader=metric_reader)
+        self._req_counter = self._meter.create_counter(
+            "llm_gateway.requests",
+            unit="1",
+            description="Low-cardinality gateway inference requests",
+        )
+        self._req_duration_hist = self._meter.create_histogram(
+            "llm_gateway.request.duration_ms",
+            unit="ms",
+            description="Gateway inference request duration in milliseconds",
+        )
+        self._queue_wait_hist = self._meter.create_histogram(
+            "llm_gateway.queue.wait_ms",
+            unit="ms",
+            description="Admission scheduler queue wait time in milliseconds",
+        )
+        self._pool_checkout_hist = self._meter.create_histogram(
+            "llm_gateway.db.pool.checkout_ms",
+            unit="ms",
+            description="Database pool checkout or reservation transaction time in milliseconds",
+        )
+        self._lock_wait_hist = self._meter.create_histogram(
+            "llm_gateway.lock.wait_ms",
+            unit="ms",
+            description="Distributed concurrency/lock acquisition wait time in milliseconds",
+        )
         self._langfuse = self._init_langfuse(settings)
 
     @staticmethod
     def _init_otel(settings: Settings) -> trace.Tracer:
-        resource = Resource.create({"service.name": settings.otel_service_name})
-        provider = TracerProvider(resource=resource)
-        if settings.otel_exporter_otlp_endpoint:
-            exporter = OTLPSpanExporter(endpoint=settings.otel_exporter_otlp_endpoint)
-            provider.add_span_processor(BatchSpanProcessor(exporter))
-        trace.set_tracer_provider(provider)
-        return trace.get_tracer(settings.otel_service_name)
+        try:
+            resource = Resource.create({"service.name": settings.otel_service_name})
+            provider = TracerProvider(resource=resource)
+            if settings.otel_exporter_otlp_endpoint:
+                exporter = OTLPSpanExporter(
+                    endpoint=settings.otel_exporter_otlp_endpoint,
+                    timeout=2.0,
+                )
+                provider.add_span_processor(
+                    BatchSpanProcessor(
+                        exporter,
+                        max_queue_size=2048,
+                        max_export_batch_size=512,
+                        export_timeout_millis=2000,
+                    )
+                )
+            trace.set_tracer_provider(provider)
+            return trace.get_tracer(settings.otel_service_name)
+        except Exception as exc:
+            logger.warning("Failed to initialize OTel tracer: %s", exc)
+            return trace.get_tracer(settings.otel_service_name)
+
+    @staticmethod
+    def _init_metrics(
+        settings: Settings,
+        *,
+        metric_reader: MetricReader | None = None,
+    ) -> metrics.Meter:
+        try:
+            resource = Resource.create({"service.name": settings.otel_service_name})
+            readers: list[MetricReader] = []
+            if metric_reader is not None:
+                readers.append(metric_reader)
+            elif settings.otel_exporter_otlp_endpoint:
+                base = settings.otel_exporter_otlp_endpoint.rstrip("/")
+                endpoint = base if base.endswith("/v1/metrics") else f"{base}/v1/metrics"
+                exporter = OTLPMetricExporter(endpoint=endpoint, timeout=2.0)
+                readers.append(
+                    PeriodicExportingMetricReader(
+                        exporter,
+                        export_interval_millis=15000,
+                        export_timeout_millis=2000,
+                    )
+                )
+            provider = MeterProvider(resource=resource, metric_readers=readers)
+            return provider.get_meter(settings.otel_service_name)
+        except Exception as exc:
+            logger.warning("Failed to initialize OTel meter: %s", exc)
+            return metrics.get_meter(settings.otel_service_name)
 
     @staticmethod
     def _init_langfuse(settings: Settings) -> object | None:
@@ -91,13 +196,45 @@ class ObservabilityManager:
         *,
         attributes: dict[str, object] | None = None,
     ) -> Iterator[trace.Span]:
-        """Start an OpenTelemetry span with safe primitive attributes."""
-        with self._tracer.start_as_current_span(name) as span:
+        """Start an OpenTelemetry span with safe primitive attributes (failure-isolated)."""
+        try:
+            ctx_mgr = self._tracer.start_as_current_span(name)
+            span = ctx_mgr.__enter__()
+        except Exception:
+            yield trace.INVALID_SPAN  # type: ignore[misc]
+            return
+        try:
             if attributes:
                 for key, val in attributes.items():
                     if isinstance(val, (str, bool, int, float)):
-                        span.set_attribute(key, val)
+                        with suppress(Exception):
+                            span.set_attribute(key, val)
             yield span
+        finally:
+            with suppress(Exception):
+                ctx_mgr.__exit__(None, None, None)
+
+    def record_queue_wait(
+        self, *, workload: str, duration_ms: float, outcome: str = "admitted"
+    ) -> None:
+        """Record admission scheduler queue wait time with low-cardinality attributes."""
+        with suppress(Exception):
+            attrs = _sanitize_metric_attrs({"workload": workload, "outcome": outcome})
+            self._queue_wait_hist.record(max(0.0, float(duration_ms)), attributes=attrs)
+
+    def record_pool_checkout(self, *, backend: str, operation: str, duration_ms: float) -> None:
+        """Record DB pool checkout / reservation transaction latency."""
+        with suppress(Exception):
+            attrs = _sanitize_metric_attrs({"backend": backend, "operation": operation})
+            self._pool_checkout_hist.record(max(0.0, float(duration_ms)), attributes=attrs)
+
+    def record_lock_wait(
+        self, *, lock_scope: str, duration_ms: float, outcome: str = "acquired"
+    ) -> None:
+        """Record distributed concurrency/lock wait time."""
+        with suppress(Exception):
+            attrs = _sanitize_metric_attrs({"lock_scope": lock_scope, "outcome": outcome})
+            self._lock_wait_hist.record(max(0.0, float(duration_ms)), attributes=attrs)
 
     def record_llm_generation(
         self,
@@ -131,13 +268,27 @@ class ObservabilityManager:
             "latency_ms": round(latency_ms, 2),
             "status": status,
         }
-        span = trace.get_current_span()
-        if span and span.is_recording():
-            for key, val in fields.items():
-                if isinstance(val, (str, bool, int, float)):
-                    span.set_attribute(f"llm.{key}", val)
+        with suppress(Exception):
+            span = trace.get_current_span()
+            if span and span.is_recording():
+                for key, val in fields.items():
+                    if isinstance(val, (str, bool, int, float)):
+                        span.set_attribute(f"llm.{key}", val)
 
-        logger.info("llm.generation", extra={"extra_fields": fields})
+        with suppress(Exception):
+            metric_attrs = _sanitize_metric_attrs(
+                {
+                    "endpoint": "chat.completions",
+                    "workload": routed_task,
+                    "cache_hit": cache_hit,
+                    "outcome": status,
+                }
+            )
+            self._req_counter.add(1, attributes=metric_attrs)
+            self._req_duration_hist.record(max(0.0, float(latency_ms)), attributes=metric_attrs)
+
+        with suppress(Exception):
+            logger.info("llm.generation", extra={"extra_fields": fields})
 
         if self._langfuse is not None:
             with suppress(Exception):

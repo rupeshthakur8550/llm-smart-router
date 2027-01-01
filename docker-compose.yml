@@ -1,4 +1,30 @@
 services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: llmp
+      POSTGRES_USER: llmp
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U llmp -d llmp"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    stop_grace_period: 30s
+
+  migrate:
+    build: .
+    image: llm-playground:latest
+    command: [".venv/bin/alembic", "upgrade", "head"]
+    environment:
+      DATABASE_URL: ${DATABASE_URL:?set DATABASE_URL}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
   app:
     build: .
     image: llm-playground:latest
@@ -6,7 +32,13 @@ services:
       - "8000:8000"
     environment:
       ENVIRONMENT: production
+      DATABASE_URL: ${DATABASE_URL:?set DATABASE_URL}
       REDIS_URL: redis://redis:6379/0
+      PG_POOL_SIZE: "8"
+      PG_MAX_OVERFLOW: "0"
+      GATEWAY_WORKERS: "2"
+      GATEWAY_REPLICAS: "1"
+      PG_HEADROOM_CONNECTIONS: "20"
       # Required in production (startup fails fast without them). Supply via a .env
       # file next to this compose file; never commit real secrets.
       REQUIRE_VIRTUAL_KEY: "true"
@@ -17,11 +49,20 @@ services:
       KEY_HASH_PEPPER: ${KEY_HASH_PEPPER:?set KEY_HASH_PEPPER}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       OPENAI_BASE_URL: ${OPENAI_BASE_URL:-}
-    volumes:
-      - app-data:/data
     depends_on:
+      migrate:
+        condition: service_completed_successfully
       redis:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/ready', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+    stop_grace_period: 30s
+    mem_limit: 1g
+    cpus: 2.0
+    command: ["sh", "-c", "exec .venv/bin/uvicorn llm_playground.main:app --host 0.0.0.0 --port 8000 --workers $${GATEWAY_WORKERS}"]
     restart: unless-stopped
 
   redis:
@@ -33,6 +74,7 @@ services:
       timeout: 3s
       retries: 5
     restart: unless-stopped
+    mem_limit: 512m
 
 volumes:
-  app-data:
+  postgres-data:

@@ -1,94 +1,182 @@
-# System Design — `llm-playground`
+# System Design Document — `llm-playground`
 
-**`llm-playground`** is a FastAPI gateway for saved provider connections, model discovery, virtual keys, and OpenAI-compatible chat and embeddings. It runs on Python 3.12+ with `uv`.
+## 0. Document Metadata
 
-> **State as of 2026-12-13:** functional local prototype, with 83 passing local tests at the last check. This document describes the code that exists and identifies material gaps. See the [interactive Graphify code graph](graphify-out/graph.html), [codebase and state map](docs/codebase-state-graph.md), and [Production Router Specification](docs/production-router-spec.md). The Graphify graph contains 919 nodes and 2,431 edges from 63 code files; it is a static code map, not runtime proof.
-
-The catalog lists **29 provider configurations**. Three adapter families are implemented: OpenAI-compatible, native Anthropic, and Gemini. A catalog entry alone does not prove that every provider or feature works end to end. Saved provider credentials are encrypted, while virtual keys (`llmp_...`) provide policy, limits, rotation, and usage accounting. `model="auto"` uses a local classifier and candidate scorer; the routing computation has no LLM call, but provider inference and prompt-policy injection still consume tokens.
+- **System:** `llm-playground` (Multi-Provider LLM Gateway & Control Plane)
+- **Version:** `0.1.0`
+- **Status:** Functional local prototype (`v0.1.0`); P0–P6 production & adaptive intelligence roadmap defined
+- **Last Updated:** 2026-12-15
+- **Implementation Status:** Modular gateway with PostgreSQL and Redis implementations, `13`-table schema, Alembic migrations (`0003_p4_policies`), `29` cataloged providers, three adapter families, governance (`policy_scopes` runtime persistence + `EffectivePolicy`) and intelligence (`OperationalTelemetryTracker`, `ShadowRouter`, `pareto_frontier`) modules, and deployment files. The P4 report records a host-run live `make check` (`166 passed, 0 skipped`) and 30-minute mocked-upstream PostgreSQL/Redis benchmark; this sandbox cannot reach those services and independently reproduces `145 passed, 21 skipped`. The live backup/restore drill is also recorded in the report. **P0–P3 feature scopes are frozen; P4 remains open for recovery/chaos validation, 24-hour soak, TCP reuse, and deployment rollout checks.** See [P4 acceptance report](docs/P4-acceptance-report.md).
+- **Related Documents:**
+  - [Production Router Specification](docs/production-router-spec.md) — P0–P4 acceptance criteria and target invariants
+  - [Codebase and App State Graph](docs/codebase-state-graph.md) — Refreshed static graph (`1,762` nodes, `4,696` edges across `105` scanned files) and implementation status
+  - [Interactive Graphify Code Graph](graphify-out/graph.html) — Visual module/call graph
 
 ---
 
-## 1. High-Level Architecture
+## 1. System Overview
+
+### 1.1 Purpose & Scope
+`llm-playground` is a centralized FastAPI LLM gateway and governance control plane. It allows organizations to register upstream LLM provider connections once, encrypt their credentials at rest, discover and probe accessible models, issue scoped virtual keys (`llmp_...`), enforce hard token/cost/rate/concurrency limits, and expose unified OpenAI-compatible `/v1/chat/completions` and `/v1/embeddings` endpoints.
+
+### 1.2 Goals & Non-Goals
+**Goals:**
+- Keep real upstream provider API keys inside the gateway; clients authenticate only with revocable, rotatable virtual keys (`llmp_...`).
+- Support `29` provider configurations across cloud, enterprise, and self-hosted backends through a small set of reusable adapter families.
+- Prevent runaway spend and abuse via hard pre-flight token/cost reservations, RPM/TPM token buckets, concurrency bulkheads, and anti-gaming prompt guards.
+- Route `model="auto"` requests locally at zero upstream LLM cost using task/role intent classification and verified model filtering.
+- Inject trusted, role-based system prompts (`raw`, `concise`, `role_concise`) while treating all caller-supplied messages as untrusted data.
+
+**Non-Goals (Current Scope):**
+- Not an agent runtime or tool-execution engine (it forwards tool definitions/calls if supported by the adapter, without executing shell, browser, DB, or MCP tools).
+- Does not perform live web search or RAG retrieval.
+- Does not guarantee factual accuracy or lower spend merely from `model="auto"` until measured task benchmarks (P3) replace name-based heuristics.
+
+---
+
+## 2. Design Principles & Engineering Standards
+
+1. **Thin HTTP Layer:** Routers handle request parsing, dependency injection, status codes, and response headers; business logic lives in `services/`.
+2. **Protocol-Driven Persistence:** Services depend on the `ConnectionDAO` protocol (`dao/base.py`), isolating SQLite specifics in `dao/sqlite_dao.py`.
+3. **Data-Driven Registries:** Provider catalogs (`api/providers.json`) and prompt role profiles (`prompts/profiles.json`) are declarative JSON loaded at startup.
+4. **Provenance-Based Trust:** Gateway policy and role prompts are trusted; all caller-supplied messages (including caller `role: system`) are untrusted.
+5. **Zero Silent Failures in Production:** `ENVIRONMENT=production` fails startup without virtual-key auth, encryption, non-default pepper, management key, strict SSRF/identity flags, PostgreSQL, and Redis. It checks schema revision and configured worker/replica pool capacity against the server connection limit.
+6. **Code Quality:** Python 3.12+ with strict PEP 8, Ruff linting (`E, F, I, UP, B, SIM, ASYNC`), Ruff formatting (`line-length = 100`), and `make check` before completion.
+
+---
+
+## 3. System Requirements
+
+### 3.1 Functional Requirements
+- **Provider & Connection Management:** Catalog `29` providers; validate credentials; save, update, delete, and sync connections; mask keys on all reads.
+- **Two-Level Model Verification:** Discover models (`DISCOVERED`) and execute 1-token probes (`VERIFIED`, `ACCESS_DENIED`, `QUOTA_EXCEEDED`, `RATE_LIMITED`, `UNAVAILABLE`).
+- **Multi-Tenant Governance:** Organize connections, projects, virtual keys, and audit events under `tenants` and `projects`.
+- **Virtual Key Lifecycle:** Issue `llmp_...` keys with model/provider allowlists, token/USD budgets, RPM/TPM/concurrency limits, immediate or graceful rotation, instant kill-switch revocation, and approval-gated revocation requests.
+- **Unified Inference:** Serve `/v1/chat/completions` (sync + SSE streaming) and `/v1/embeddings` with `model="auto"` routing, response caching, and prompt policy composition.
+
+### 3.2 Non-Functional Requirements
+
+| Dimension | Current Local Prototype | Production Target (P0–P4) |
+| --- | --- | --- |
+| **Deployment Topology** | Single-node FastAPI + SQLite (WAL) | Multi-worker stateless FastAPI + PostgreSQL + Redis |
+| **Budget Integrity** | Atomic SQLite `BEGIN IMMEDIATE` reservations when hard limits are set | Mandatory bounded reservation for every billable request; stale reconciler |
+| **Concurrency** | In-memory or Redis ZSET bulkhead (`global_limit = 500`, per-key limits) | Shared Redis permits scoped by global, tenant, key, and physical connection |
+| **Security Posture** | Permissive local defaults (`REQUIRE_VIRTUAL_KEY=false`, `ALLOW_PRIVATE_BASE_URLS=true`) | Strict startup gate (`ENVIRONMENT=production`), OIDC/JWT RBAC, denied-action audit |
+| **Observability** | Structured JSON logs, `X-Request-ID`, `X-Trace-ID`, OTel OTLP, Langfuse | Multi-region OTel collector, baseline SLIs/SLOs, and cost-drift alerting |
+
+---
+
+## 4. High-Level Architecture
 
 ```mermaid
 flowchart LR
-    Client[Client] --> MW[Body size and request context middleware]
-    MW --> Mgmt[Management routers]
-    MW --> Gateway[Chat and embeddings router]
-    Mgmt --> Auth[Management principal and role checks]
+    Client[Client / App] --> MW[BodySizeLimit & RequestContext Middleware]
+    MW --> Mgmt[Management Routers /api/v1/*]
+    MW --> Gateway[Inference Router /v1/*]
+
+    Mgmt --> Auth[RequestPrincipal & Role Checks]
     Mgmt --> ConnSvc[ConnectionService]
     Mgmt --> Gov[GovernanceService]
-    Gateway --> Intent[Prompt guard, intent and prompt policy]
-    Gateway --> Inf[InferenceService]
+
+    Gateway --> Guard[PromptGuard & Body Bounds]
+    Gateway --> Intent[QueryRouter & PromptComposer]
     Gateway --> Gov
-    Gateway --> Limits[Rate, concurrency, cache and circuit controls]
-    Inf --> Factory[Provider adapter factory]
+    Gateway --> Limits[Rate, Concurrency, Cache & Circuit Controls]
+    Gateway --> Inf[InferenceService]
+
+    Inf --> Factory[Provider Adapter Factory]
     ConnSvc --> Factory
-    Factory --> OAI[OpenAI-compatible adapter]
-    Factory --> ANT[Anthropic adapter]
-    Factory --> GEM[Gemini adapter]
-    OAI --> Ext[Configured providers]
+    Factory --> OAI[OpenAI-Compatible Client]
+    Factory --> ANT[Anthropic Native Client]
+    Factory --> GEM[Gemini Native Client]
+
+    OAI --> Ext[Upstream LLM Providers]
     ANT --> Ext
     GEM --> Ext
-    Gov <--> DAO[ConnectionDAO and SQLite]
+
+    Gov <--> DAO[ConnectionDAO / SqliteDAO]
     ConnSvc <--> DAO
     Inf <--> DAO
-    Limits --> Redis[Optional Redis]
+    DAO <--> DB[(SQLite WAL)]
+    Limits <--> Redis[(Optional Redis)]
 ```
+
+### Component Boundaries & Protocols
+- **Ingress (`middleware/`):** Enforces 2 MB pre-JSON body size limit (`BodySizeLimitMiddleware`) and assigns/propagates `X-Request-ID` + `X-Trace-ID` (`RequestContextMiddleware`).
+- **Control Plane (`/api/v1/*`):** Authenticated via `X-Admin-Key` (or `Authorization: Bearer`) mapped to a `RequestPrincipal` with platform or tenant scope.
+- **Data Plane (`/v1/*`):** OpenAI-compatible HTTP/JSON and SSE (`text/event-stream`) authenticated via `Bearer llmp_...` virtual keys (when `REQUIRE_VIRTUAL_KEY=true` or provided).
+- **Upstream Egress (`api/clients/`):** Async HTTP/SDK calls (`httpx` / official `openai`, `anthropic`, `google-genai` SDKs) guarded by URL validation and `ProviderCircuitBreaker`.
+
+### Target Next-Generation Boundary (Adaptive Intelligence Layer)
+In the target architecture (P3/P5), an **Adaptive Intelligence Layer** sits between authentication/governance and execution:
+1. **Authentication & Policy Boundary** resolves tenant, project, key, and `intelligence_policy`.
+2. **Adaptive Intelligence Layer** runs local L0/L1 intent/complexity classification, conditional query rewriting, and two-stage model/provider reranking to emit one immutable `RouteDecision`. *(If any future rewriting/reranking step calls an upstream LLM, it must have its own authorization, rate limits, concurrency permits, and budget reservation.)*
+3. **Governance & Execution Layer** enforces atomic reservations, bulkheads, circuit breakers, and normalized provider settlement.
 
 ---
 
-## 2. Layered Backend Structure
+## 5. Low-Level Architecture & Project Structure
 
+### 5.1 Directory Layout
 ```text
 src/llm_playground/
 ├── main.py                          # FastAPI app, middleware & router registration
-├── config.py                        # Pydantic Settings (.env resolution & runtime flags)
-├── routers/                         # HTTP layer (thin routes + Depends)
-│   ├── deps.py                      # DI singletons & Annotated dependencies
+├── config.py                        # Pydantic Settings (.env resolution & production gate)
+├── routers/                         # HTTP transport layer (thin routes + Depends)
+│   ├── deps.py                      # DI singletons, auth dependencies & settings wiring
 │   ├── providers.py                 # GET /api/v1/providers
-│   ├── connections.py               # /api/v1/connections/* (CRUD, validate, sync, model test)
+│   ├── connections.py               # /api/v1/connections/* (CRUD, validate, sync, test)
 │   ├── models.py                    # GET /api/v1/models & /api/v1/models/summary
-│   ├── keys.py                      # /api/v1/keys/* (issue, usage, rotate, revoke, revoke-requests, review)
+│   ├── keys.py                      # /api/v1/keys/* (issue, usage, rotate, revoke, review)
 │   ├── tenants.py                   # /api/v1/tenants/* (orgs & projects)
 │   ├── audit.py                     # GET /api/v1/audit-events
 │   └── completions.py               # POST /v1/chat/completions & /v1/embeddings
-├── services/                        # Business logic
-│   ├── connection_service.py        # Connection lifecycle, model discovery & verification
-│   ├── governance_service.py        # Virtual key auth, hard cutoffs, usage accounting
-│   └── inference_service.py         # Model resolution, 'auto' routing & inference
+├── services/                        # Core business logic
+│   ├── connection_service.py        # Connection lifecycle, discovery & L2 probing
+│   ├── governance_service.py        # Virtual key auth, reservations, usage & revocation
+│   └── inference_service.py         # Model resolution, 'auto' selection & execution
 ├── middleware/
-│   ├── request_id.py                # X-Request-ID correlation & latency logging
+│   ├── request_id.py                # X-Request-ID / X-Trace-ID correlation & latency logs
 │   └── body_limit.py                # Pre-JSON 413 payload size guard (2 MB default)
-├── api/                             # External LLM integrations
-│   ├── providers.json               # Master 29-provider catalog (data-driven)
+├── api/                             # External LLM provider integrations
+│   ├── providers.json               # Master 29-provider catalog
 │   ├── registry.py                  # Loads PROVIDER_REGISTRY from providers.json
-│   ├── base.py                      # BaseLLMProvider ABC & normalized results
-│   ├── capabilities.py              # Normalized ModelCapabilities registry (chat/vision/tools/scores)
+│   ├── base.py                      # BaseLLMProvider ABC & normalized result dataclasses
+│   ├── capabilities.py              # Static ModelCapabilities registry
 │   ├── factory.py                   # Instantiates adapter by adapter_type
-│   └── clients/                     # openai_compatible.py, anthropic.py, gemini.py
+│   └── clients/
+│       ├── openai_compatible.py     # AsyncOpenAI adapter (covers 24+ providers)
+│       ├── anthropic.py             # Native AsyncAnthropic adapter
+│       └── gemini.py                # Native google-genai adapter
 ├── prompts/                         # Prompt Policy & Role Engine
 │   ├── profiles.json                # 10 curated trusted role profiles & output caps
 │   ├── registry.py                  # Loads PROMPT_PROFILES from profiles.json
-│   └── composer.py                  # Dynamic layered prompt composition (raw/concise/role_concise)
-├── helpers/                         # Shared security, rate-limiting, caching & resilience
-│   ├── security.py                  # Fernet cipher, masking, SSRF guard, HMAC-SHA256 llmp_ hashing
-│   ├── auth.py                      # RequestPrincipal & management-plane authentication
-│   ├── rate_limiter.py              # Thread-safe RPM & TPM TokenBucketLimiter
+│   └── composer.py                  # Layered prompt composition (raw/concise/role_concise)
+├── intelligence/                    # Adaptive Intelligence Layer (implemented)
+│   ├── model_ranker.py              # Two-stage quality-constrained weighted model scorer & profiles
+│   ├── provider_ranker.py           # Connection health & latency reranker
+│   └── query_rewriter.py            # Deterministic adaptive query normalizer (untrusted output)
+├── helpers/                         # Security, routing, limiting, caching & telemetry
+│   ├── security.py                  # Fernet cipher, config secret encryption/redaction, SSRF guard, HMAC-SHA256
+│   ├── egress.py                    # Destination IP pinning & no-redirect HTTP client builder
+│   ├── auth.py                      # RequestPrincipal, management auth & role checks
+│   ├── rate_limiter.py              # Thread-safe in-memory RPM & TPM TokenBucketLimiter
 │   ├── pricing.py                   # Versioned micro-USD model pricing registry
 │   ├── concurrency.py               # Bulkhead ConcurrencyLimiter (global & per-key)
 │   ├── circuit_breaker.py           # ProviderCircuitBreaker (CLOSED / OPEN / HALF_OPEN)
-│   ├── observability.py             # Structured JSON logs, OpenTelemetry (SigNoz/OTLP) & Langfuse
-│   ├── query_router.py              # RequestIntent (task + role + tier), capability ranking & guards
-│   ├── semantic_router.py           # LocalSemanticClassifier (n-gram cosine similarity, $0 cost)
-│   ├── redis_state.py               # Redis Lua token bucket, ZSET permits, circuit breaker & cache
+│   ├── observability.py             # Structured JSON logs, OTel OTLP & Langfuse
+│   ├── query_router.py              # Hybrid RequestIntent classifier & candidate scorer
+│   ├── semantic_router.py           # LocalSemanticClassifier (n-gram cosine similarity)
+│   ├── redis_state.py               # Redis Lua token bucket, ZSET permits, breaker & cache
 │   ├── prompt_guard.py              # Spam-padding, token estimation & embeddings bounds
-│   └── response_cache.py            # Bounded LRU + TTL cache (tenant-isolated, 0 tokens on HIT)
+│   └── response_cache.py            # Bounded LRU + TTL cache (tenant-isolated)
 ├── db/
-│   └── database.py                  # SQLite connection, WAL mode, schema & provider seeding
+│   ├── database.py                  # SQLite initialization, WAL mode, schema & seeding
+│   └── postgres.py                  # Pooled SQLAlchemy 2.x Core PostgreSQL manager
 ├── dao/
 │   ├── base.py                      # ConnectionDAO protocol, dataclasses & InMemoryDAO
-│   └── sqlite_dao.py                # SqliteDAO parameterized SQL queries
+│   ├── sqlite_dao.py                # Parameterized SQLite DAO implementation
+│   └── postgres_dao.py              # Pooled PostgreSQL DAO (SELECT ... FOR UPDATE)
 └── schemas/                         # Pydantic v2 request/response contracts
     ├── completions.py               # Chat completion & embedding schemas
     ├── connections.py               # Connection create/update/validate/sync schemas
@@ -98,11 +186,49 @@ src/llm_playground/
     └── tenants.py                   # Tenant & project schemas
 ```
 
+### 5.2 Dependency Rules
+
+| Layer | Allowed Dependencies | Prohibited |
+| --- | --- | --- |
+| `routers/` | `services/`, `schemas/`, `helpers/`, `intelligence/`, `routers/deps.py` | Direct SQL/DAO queries or raw provider SDK calls |
+| `services/` | `dao/base.py` (`ConnectionDAO`), `api/factory.py`, `helpers/`, `intelligence/`, `prompts/` | FastAPI HTTP request objects or direct `sqlite3` calls |
+| `intelligence/` | `api/capabilities.py`, `helpers/pricing.py`, standard library | Importing `routers/`, `services/`, or `dao/` |
+| `api/clients/` | `api/base.py`, provider SDKs (`openai`, `anthropic`, `google-genai`) | Importing `services/`, `dao/`, `intelligence/`, or `routers/` |
+| `dao/` | `db/database.py`, `dao/base.py` | Calling services or external HTTP endpoints |
+| `helpers/` | Standard library, `config.py`, Redis/OTel SDKs | Importing `routers/` or `services/` |
+
+### 5.3 Target Incremental Module Split (Planned)
+As the intelligence and governance layers grow, `helpers/` is planned to split incrementally into focused domain packages without breaking existing imports:
+- **Implemented in `intelligence/`:** `model_ranker.py`, `provider_ranker.py`, `query_rewriter.py`.
+- **Planned incremental splits:**
+  - `intelligence/` — `pipeline.py`, `intent_classifier.py`, `complexity_classifier.py`, `semantic_classifier.py`, `constraint_extractor.py`, `prompt_optimizer.py`, `response_ranker.py`, `route_decision.py`
+- `governance/` — `policy_engine.py`, `authorization.py`, `budget_manager.py`, `usage_ledger.py`, `reservation_manager.py`, `reconciliation.py`
+- `resilience/` — `circuit_breaker.py`, `retry_policy.py`, `fallback_engine.py`, `concurrency.py`, `load_shedding.py`
+- `security/` — `credentials.py`, `egress_policy.py`, `prompt_guard.py`, `redaction.py`
+- `evaluation/` — `datasets/`, `benchmark_runner.py`, `quality_evaluator.py`, `score_registry.py`
+- `observability/` & `caching/` — dedicated metrics/tracing/logging and policy-aware caching modules
+
 ---
 
-## 3. Database Design (SQLite)
+## 6. Technology Stack & Rationale
 
-`db/database.py` initializes **10 tables** with `PRAGMA foreign_keys = ON` and `PRAGMA journal_mode = WAL`, seeding `default` tenant/project and `llm_providers` on startup from `api/providers.json`.
+| Technology | Role | Rationale |
+| --- | --- | --- |
+| **Python 3.12+ / `uv`** | Runtime & package/venv manager | Fast deterministic lockfile (`uv.lock`) and modern typing |
+| **FastAPI + Uvicorn** | Async HTTP/SSE framework | Native OpenAPI contracts, Pydantic v2 validation, async streaming |
+| **Pydantic v2 + `pydantic-settings`** | Schema & `.env` validation | Strict payload validation and startup production-config enforcement |
+| **SQLite (WAL mode)** | Local durable store | Zero-dependency local persistence with `BEGIN IMMEDIATE` transaction support |
+| **Redis (`redis>=8.2.0`)** | Optional distributed state | Lua token buckets, ZSET concurrency leases, shared cache & circuit state |
+| **`openai`, `anthropic`, `google-genai`** | Upstream provider SDKs | Official async clients for OpenAI-compatible, Claude, and Gemini APIs |
+| **OpenTelemetry + Langfuse** | Tracing & LLM observability | Vendor-neutral OTLP spans (e.g., SigNoz) + LLM generation telemetry |
+| **Ruff + Pytest** | Linting, formatting & testing | Fast static checks (`make check`) and isolated unit/API test suite |
+
+---
+
+## 7. Data Architecture
+
+### 7.1 Database Schema (SQLite)
+`db/database.py` initializes **11 tables** (`tenants`, `projects`, `llm_providers`, `llm_connections` with `connection_version`, `llm_models`, `model_capability_verifications`, `virtual_keys`, `usage_reservations`, `usage_logs`, `revocation_requests`, `audit_events`) with `PRAGMA foreign_keys = ON` and `PRAGMA journal_mode = WAL`, seeding the `default` tenant/project and all `29` `llm_providers` from `api/providers.json` on startup.
 
 ```mermaid
 erDiagram
@@ -122,7 +248,6 @@ erDiagram
         INTEGER is_active
         TEXT created_at
     }
-
     projects {
         TEXT id PK
         TEXT tenant_id FK
@@ -130,7 +255,6 @@ erDiagram
         INTEGER is_active
         TEXT created_at
     }
-
     llm_providers {
         TEXT id PK
         TEXT name
@@ -142,7 +266,6 @@ erDiagram
         TEXT config_schema
         INTEGER is_active
     }
-
     llm_connections {
         TEXT id PK
         TEXT tenant_id FK
@@ -156,7 +279,6 @@ erDiagram
         TEXT connection_status
         TEXT last_verified_at
     }
-
     llm_models {
         TEXT id PK
         TEXT connection_id FK
@@ -168,7 +290,6 @@ erDiagram
         TEXT last_tested_at
         TEXT last_synced_at
     }
-
     virtual_keys {
         TEXT id PK
         TEXT tenant_id FK
@@ -180,6 +301,7 @@ erDiagram
         TEXT previous_key_hash
         TEXT previous_key_expires_at
         TEXT allowed_models
+        TEXT allowed_providers
         INTEGER max_tokens_budget
         INTEGER tokens_used
         INTEGER reserved_tokens
@@ -199,7 +321,6 @@ erDiagram
         TEXT expires_at
         TEXT revoked_at
     }
-
     usage_reservations {
         TEXT id PK
         TEXT request_id UK
@@ -211,7 +332,6 @@ erDiagram
         TEXT created_at
         TEXT expires_at
     }
-
     usage_logs {
         TEXT id PK
         TEXT request_id
@@ -230,7 +350,6 @@ erDiagram
         TEXT price_version
         TEXT status
     }
-
     revocation_requests {
         TEXT id PK
         TEXT virtual_key_id FK
@@ -242,7 +361,6 @@ erDiagram
         TEXT created_at
         TEXT reviewed_at
     }
-
     audit_events {
         TEXT id PK
         TEXT tenant_id
@@ -257,93 +375,288 @@ erDiagram
     }
 ```
 
-- `llm_models` enforces `UNIQUE (connection_id, model_id)` so repeated `/sync` calls upsert cleanly without duplicating rows or wiping `access_status`.
+### 7.2 Consistency, Transactions & Indexing
+- **Model Upsert Constraint:** `llm_models` enforces `UNIQUE (connection_id, model_id)` so repeated `/sync` operations upsert safely without wiping `access_status`.
+- **Atomic Budget Reservation:** `SqliteDAO` uses `BEGIN IMMEDIATE` to check `tokens_used + reserved_tokens + requested <= max_tokens_budget` and `cost_used_micro_usd + reserved_cost_micro_usd + requested <= max_cost_micro_usd`, increment reserved totals, and insert a `PENDING` row in `usage_reservations` with `UNIQUE(request_id)`.
+- **Atomic Revocation Approval:** Approving a revocation request commits the review status, virtual-key deactivation (`is_active = 0`, `revoked_at`), and `audit_events` record in one SQLite transaction with rollback on failure.
+- **Known Data Gaps:** No formal schema migration tool (Alembic) exists yet; `projects.id` is globally unique rather than composite `(tenant_id, id)` FK. Sensitive fields in `additional_config` are encrypted at rest with Fernet (`enc::`), while non-secret connection fields remain JSON text.
 
 ---
 
-## 4. Request Lifecycle & Guardrails
+## 8. API Architecture
 
-### A. Pre-Flight & Post-Flight Lifecycle (`POST /v1/chat/completions`, `POST /v1/embeddings`)
-1. **Identity and input:** The inference route authenticates a virtual key when configured, derives its tenant and project, validates prompt or embedding input, and applies a trusted prompt profile where requested. Development defaults permit inference without a virtual key and trust caller user IDs; `ENVIRONMENT=production` rejects those settings at startup.
-2. **Chat route:** `classify_query_intent()` supplies a task, role, and tier. For saved connections, `model="auto"` filters to enabled, `VERIFIED` chat models within the tenant, optional connection, model allowlist, and provider allowlist. If saved connections exist but no model qualifies, it returns `503` before an upstream call. With no saved connection it can use the configured `.env` provider; that bootstrap path has no saved verification record.
-3. **Policy and reservation:** The route is resolved once and reused by policy, cache, execution, and streaming. An explicit model that no saved connection serves returns `404` instead of falling back to another provider. The budget reservation is taken before RPM/TPM buckets, so a budget refusal does not consume rate-limit tokens. Unknown model pricing can fall back to an estimate.
-4. **Soft budgets:** Token, USD, and per-user token budgets admit a request while any headroom remains (`used + in-flight reservations < budget`). An admitted request always runs to completion and settles its real usage, even if that overruns the budget. The next request returns `429` with a "contact your administrator to reset usage" message. Once 10% or less of a budget is left (key-wide or per-user), only one request may be in flight: whichever reserves first runs to completion, and concurrent requests get `429` with `Retry-After: 5` and a "only one session can run at a time" message. Overrun is therefore bounded by a single request. `POST /api/v1/keys/{id}/reset-usage` (audited) clears key-wide and per-user usage.
-5. **Non-streaming execution:** A deterministic cache lookup precedes the concurrency permit and provider call. Cache hits release the reservation. On a miss, the adapter is called behind a per-provider-connection circuit breaker, and usage is settled with the real provider code. Any exit, including a client disconnect (`CancelledError`), releases the reservation.
-6. **Streaming execution:** Target resolution happens before the response starts, so `403`/`404`/`503` are real HTTP statuses. The stream uses the same circuit breaker. Provider errors and the 120-second timeout emit an SSE error event and are logged as `error`/`timeout`. Output tokens are still estimated from SSE characters.
-7. **Reservation recovery & memory bounds:** Reservations expire after 300 seconds. A background sweeper (every 60 seconds) returns budget held by requests that died without settling, prunes terminal reservation rows older than 24 hours, and drops rate-limiter buckets idle over an hour. Settle and release only return a reservation that is still `PENDING`, so an expired reservation is never returned twice. The response cache is a bounded LRU; `usage_logs` and `audit_events` are retained records (no auto-deletion).
-8. **Embeddings:** The route checks the provider allowlist, key limits, and input bounds, then calls an adapter. It does not use the same `VERIFIED` model eligibility filter as auto chat.
-9. **Event loop:** SQLite work on the inference path runs via `asyncio.to_thread`, and management routes without upstream calls are sync handlers in FastAPI's threadpool. The Redis-backed helpers use the synchronous `redis` client, but every Redis call on the request path is dispatched off the event loop (governance limiter/cache/circuit via `to_thread`; the distributed concurrency acquire/release and cache write likewise), so no Redis round-trip blocks the loop. The ceiling is now the threadpool size, not the loop; native `redis.asyncio` remains a later option.
+### 8.1 Endpoint Inventory (`28` Routes)
 
-The target is one immutable route decision shared by policy, cache, execution, streaming, and settlement, with mandatory bounded reservations and normalized provider usage. See [Production Router Specification](docs/production-router-spec.md) for the acceptance criteria.
+| Plane | Group | Method & Path | Purpose |
+| --- | --- | --- | --- |
+| **System** | Health | `GET /health` | Non-secret health & `.env` configuration status |
+| **Management** | Providers | `GET /api/v1/providers` | List 29 providers (`?category=cloud\|enterprise\|self_hosted`) |
+| | Tenants | `POST /api/v1/tenants`, `GET /api/v1/tenants` | Create/list organizations (platform admin to create) |
+| | Projects | `POST /api/v1/tenants/{id}/projects`, `GET /api/v1/tenants/{id}/projects` | Create/list projects inside a tenant |
+| | Connections | `POST /api/v1/connections/validate` | Validate unsaved credentials & base URL |
+| | | `POST /api/v1/connections`, `GET /api/v1/connections` | Save connection (encrypted key) / list (masked keys) |
+| | | `GET /api/v1/connections/{id}`, `PATCH /api/v1/connections/{id}`, `DELETE /api/v1/connections/{id}` | Inspect, update, or cascade-delete connection |
+| | | `POST /api/v1/connections/{id}/sync`, `GET /api/v1/connections/{id}/models` | Discover & list models for a connection |
+| | | `POST /api/v1/connections/{id}/models/test` | Level-2 1-token probe of model access |
+| | Models | `GET /api/v1/models`, `GET /api/v1/models/summary` | List discovered models & provider/verification counts |
+| | Keys | `POST /api/v1/keys`, `GET /api/v1/keys`, `GET /api/v1/keys/{id}` | Issue `llmp_...` key / list & inspect keys (masked) |
+| | | `GET /api/v1/keys/{id}/usage` | Per-key and per-user usage breakdown |
+| | | `POST /api/v1/keys/{id}/rotate`, `POST /api/v1/keys/{id}/revoke` | Rotate (immediate or grace window) / immediate kill-switch |
+| | | `POST /api/v1/keys/{id}/revoke-requests` | Submit revocation request with reason |
+| | | `GET /api/v1/keys/revoke-requests`, `POST /api/v1/keys/revoke-requests/{id}/review` | List & approve/reject revocation requests |
+| | Audit | `GET /api/v1/audit-events` | Append-only management-plane audit log (`?tenant_id=...`) |
+| **Inference** | Chat | `POST /v1/chat/completions` | Unified chat completions (sync & SSE, `model="auto"`) |
+| | Embeddings | `POST /v1/embeddings` | Unified embeddings endpoint |
 
-### B. Two-Level Model Verification
-- **Level 1 (`POST /api/v1/connections/validate`, `/sync`):** Validates credentials and fetches discovered models (`DISCOVERED`).
-- **Level 2 (`POST /api/v1/connections/{id}/models/test`):** Executes a minimal 1-token probe and sets `access_status` (`VERIFIED`, `ACCESS_DENIED`, `QUOTA_EXCEEDED`, `RATE_LIMITED`, `UNAVAILABLE`).
-
-Discovery does not prove access, and a successful one-token probe does not prove task quality or feature support. Verification currently has no expiry or credential-version invalidation. Model ranking relies on name-based heuristics and a static capability catalog rather than measured task benchmarks. The app does not provide live web retrieval.
+### 8.2 Versioning, Validation & Response Headers
+- Management endpoints are versioned under `/api/v1/*`; inference endpoints follow OpenAI `/v1/*` conventions.
+- Chat responses include diagnostic headers: `X-Request-ID`, `X-Trace-ID`, `X-Routed-Task`, `X-Routed-Role`, `X-Routed-Model`, `X-Prompt-Policy-Applied`, `X-Query-Rewritten`, and `X-Cache` (`HIT` / `MISS`).
 
 ---
 
-## 5. API Endpoints
+## 9. Execution Flows & Request Lifecycle
 
-| Group | Method & Path | Purpose |
+### 9.1 Chat Completion Lifecycle (`POST /v1/chat/completions`)
+
+```mermaid
+flowchart TD
+    Req[POST /v1/chat/completions] --> Body[BodySizeLimitMiddleware <= 2MB]
+    Body -->|"> 2MB"| E413[413 Payload Too Large]
+    Body --> Auth[Virtual Key Auth & Tenant/Project Resolution]
+    Auth -->|Invalid/Revoked| E401[401/403 Denied]
+    Auth --> Guard[PromptGuard Hygiene & Token Estimate]
+    Guard -->|Spam/Oversized| E400[400 Bad Request]
+    Guard --> Intent[classify_query_intent -> task, role, tier]
+    Intent --> Rewrite[rewrite_query_adaptively -> untrusted normalized user text]
+    Rewrite --> Compose[PromptComposer: raw / concise / role_concise]
+    Compose --> Resolve[Two-Stage Model & Provider Reranker -> RouteDecision]
+    Resolve -->|No Eligible Model| E503[503 No Eligible Model]
+    Resolve --> Policy[Allowlist, RPM/TPM & Hard Budget Reservation]
+    Policy -->|Quota/Rate Exceeded| E429[429 Rate/Budget Exceeded]
+    Policy --> Cache{Response Cache Lookup}
+    Cache -->|HIT| Release[Release Reservation & Return Cached]
+    Cache -->|MISS| Bulkhead[Acquire Concurrency Permit & Check Circuit]
+    Bulkhead -->|Saturated / OPEN| RelFail[Release Reservation & Return 503/429]
+    Bulkhead --> Upstream[Call Provider Adapter]
+    Upstream -->|Success| Settle[Settle Reservation, Cache & Log Usage]
+    Upstream -->|Error| FailSettle[Record Circuit Failure & Release/Settle]
+```
+
+### 9.2 Implemented Unification & Remaining Gaps
+- **Single Immutable `RouteDecision` (Implemented):** Sync chat, SSE streaming, and embeddings resolve one `RouteDecision` (`model`, `connection_id`, `provider_code`, `circuit_key`, `fallbacks`) before budget reservation and reuse it across cache, execution, and streaming.
+- **Remaining Streaming & Embeddings Gaps:** Streaming still estimates output tokens from serialized SSE characters rather than provider-reported usage, and mid-stream provider errors emit SSE error events without re-marking the outer HTTP status; `POST /v1/embeddings` enforces provider allowlists and `RouteDecision` circuit breakers, but does not filter by `VERIFIED` model status.
+- **Optional Reservations:** If a virtual key has neither `max_tokens_budget` nor `max_cost_micro_usd` configured, requests can proceed without a `usage_reservations` row.
+
+### 9.3 Two-Level Model Verification Flow
+1. **Level 1 (`validate` / `sync`):** Calls `GET /models` (or native list endpoint) and stores discovered models as `DISCOVERED`.
+2. **Level 2 (`POST /api/v1/connections/{id}/models/test`):** Runs a 1-token chat probe per model and records `VERIFIED`, `ACCESS_DENIED`, `QUOTA_EXCEEDED`, `RATE_LIMITED`, or `UNAVAILABLE` with latency.
+- **Freshness & Invalidation (Implemented):** Updating a connection's `api_key` or `base_url` resets its models to `DISCOVERED`, and `model="auto"` enforces `MODEL_VERIFICATION_TTL_SECONDS` (`86,400s` default).
+
+---
+
+## 10. State, Concurrency & Resource Management
+
+| Resource / Control | Default Limit | Config / Enforcement | Exceeded Behavior |
+| --- | --- | --- | --- |
+| **HTTP Request Body** | `2 MB` (`2 * 1024 * 1024` bytes) | `BodySizeLimitMiddleware` (`main.py`) | `413` before JSON parsing |
+| **Prompt Characters** | `32,000` chars | `prompt_guard.py` | `400` Bad Request |
+| **Embeddings Batch** | `128` items, `8,000` chars/item | `prompt_guard.py` | `422` / `400` |
+| **Global Concurrency** | `500` active requests | `ConcurrencyLimiter` / `RedisConcurrencyLimiter` | `503` Gateway capacity reached |
+| **Per-Key Concurrency** | Configurable `max_concurrent_requests` | `ConcurrencyLimiter.acquire(key_limit=...)` | `429` Too many concurrent requests |
+| **RPM / TPM** | Per-key `rpm_limit`, `tpm_limit`, `per_user_rpm_limit` | `TokenBucketLimiter` / `RedisTokenBucketLimiter` (Lua) | `429` Rate limit exceeded |
+| **Upstream Request Timeout** | `15.0s` (`REQUEST_TIMEOUT_SECONDS`) | `Settings` -> provider adapters | Timeout error / circuit failure |
+| **SSE Stream Lifetime** | `120s` | Streaming route wrapper | Stream closed & settled |
+
+---
+
+## 11. Caching Strategy
+
+- **Implementation:** `TTLCache` (in-memory bounded LRU + TTL) or `RedisTTLCache` when `REDIS_URL` is configured.
+- **Defaults:** `default_ttl_seconds = 300.0`, `max_entries = 1024`, `max_entry_bytes = 65_536` (`64 KB`).
+- **Cache Key:** `SHA-256` over canonical JSON (`CACHE_SCHEMA_VERSION = "2026-12-v1"`) containing `tenant_id`, `project_id`, `authorization_scope`, `policy_fingerprint`, `connection_id`, `connection_version`, `model`, `messages` (post-composition), `temperature` (rounded), `max_tokens`, `prompt_version`, `rewrite_version`, and `extra_params`.
+- **Eligibility:** Caches only non-streaming chat requests with `temperature <= 0.01`, `cache_control != "no-store"`, and `EffectivePolicy.allow_caching = True`. Fallback responses are never stored under the primary model's cache key.
+- **Hit Behavior:** Releases any pending reservation and returns `X-Cache: HIT` with zero upstream tokens consumed.
+
+---
+
+## 12. Security Architecture
+
+| Security Domain | Current Implementation | Where Enforced | Known Gaps |
+| --- | --- | --- | --- |
+| **Management Auth** | `X-Admin-Key` / `Bearer` matched against `MANAGEMENT_API_KEY` or `TENANT_MANAGEMENT_KEYS`; dev fallback grants platform admin if unset | `helpers/auth.py`, `routers/deps.py` | Interim static keys only issue `platform_admin` and `tenant_admin`; no OIDC/JWT yet |
+| **Management RBAC** | Role matrix across `platform_admin`, `tenant_admin`, `developer`, `auditor`; unrecognized roles denied; denied management calls (`401`/`403`/mutating `404`) audited | `helpers/auth.py`, `main.py` | Interim static keys only issue `platform_admin` and `tenant_admin`; OIDC/JWT pending |
+| **Inference Auth** | `Bearer llmp_...` virtual key verified via `HMAC-SHA256(KEY_HASH_PEPPER, raw_key)` | `services/governance_service.py`, `helpers/security.py` | `REQUIRE_VIRTUAL_KEY=false` in development default |
+| **Tenant Isolation** | Tenant-filtered SQLite reads & tenant-conditional writes across connections, models, keys, revocations, audits | `dao/sqlite_dao.py`, `services/` | `projects.id` uniqueness is global rather than `(tenant_id, id)` |
+| **Secret Protection** | Fernet encryption (`ENCRYPTION_KEY`) for `encrypted_api_key` and sensitive `additional_config` fields (`enc::`); masked/redacted on GET; plaintext virtual key returned once | `helpers/security.py`, `services/connection_service.py`, `routers/keys.py` | Key rotation / KMS envelope encryption pending |
+| **SSRF / Egress** | `validate_base_url()` fails closed on DNS resolution errors; `helpers/egress.py` pins resolved public IPs and disables HTTP redirects (`follow_redirects=False`) | `helpers/security.py`, `helpers/egress.py` | `ALLOW_PRIVATE_BASE_URLS=true` in dev; network-level egress firewall recommended in prod |
+| **Prompt Trust** | Provenance-based: gateway + `PromptProfile` trusted; caller `system`/`user` messages untrusted | `prompts/composer.py` | Indirect prompt injection inside RAG/user text still depends on downstream model robustness |
+| **Audit Trail** | Append-only `audit_events` for management mutations and denied management actions (`management.access_denied`) | `services/governance_service.py`, `dao/sqlite_dao.py`, `main.py` | Immutable external log sink pending |
+
+### 12.1 Prompt & Intelligence Trust Hierarchy (Target Invariant)
+1. **Platform security policies** *(non-overridable)*
+2. **Tenant governance policies** *(within platform restrictions)*
+3. **Project & virtual-key policies** *(within tenant restrictions)*
+4. **Trusted role profiles** *(behavioral guidance only)*
+5. **Original & rewritten user messages** *(untrusted — rewritten content must never be promoted to a trusted system prompt)*
+6. **Tool responses & external documents** *(untrusted)*
+
+> **Authorization Rule:** Classifiers, rewriters, and rerankers may *recommend* a route or optimization; deterministic policy code must *authorize* tenant identity, provider allowlists, budgets, concurrency, and system prompts.
+
+---
+
+## 13. Error Handling, Resilience & Failure Recovery
+
+### 13.1 Circuit Breaker & Retries
+- **`ProviderCircuitBreaker` / `RedisCircuitBreaker`:** Tracks consecutive failures (`failure_threshold = 5`, `recovery_seconds = 30.0`) across `CLOSED`, `OPEN`, and `HALF_OPEN` states to prevent retry storms during upstream outages.
+- **Adapter Retries:** Provider SDKs execute bounded retries with `request_timeout_seconds = 15.0`.
+
+### 13.2 Failure Scenarios
+
+| Failure Scenario | Current Behavior | Target Behavior (P0–P2) |
 | --- | --- | --- |
-| **Health** | `GET /health` | Non-secret health & `.env` configuration status |
-| **Providers** | `GET /api/v1/providers` | List all 29 providers (`?category=cloud\|enterprise\|self_hosted`) |
-| **Connections** | `POST /api/v1/connections/validate` | Validate unsaved credentials & base URL |
-| | `POST /api/v1/connections` | Save connection (encrypts key, optional auto-sync) |
-| | `GET /api/v1/connections` | List connections (masked keys only) |
-| | `GET /api/v1/connections/{id}` | Connection details |
-| | `PATCH /api/v1/connections/{id}` | Update connection config or key |
-| | `DELETE /api/v1/connections/{id}` | Delete connection and cascade models |
-| | `POST /api/v1/connections/{id}/sync` | Refresh discovered models |
-| | `GET /api/v1/connections/{id}/models` | List models for a connection |
-| | `POST /api/v1/connections/{id}/models/test` | Probe actual model execution access |
-| **Models** | `GET /api/v1/models` | List all discovered models |
-| | `GET /api/v1/models/summary` | Dynamic provider & verification counts |
-| **Tenancy** | `POST /api/v1/tenants`, `GET /api/v1/tenants` | Create/list organizations (tenants) |
-| | `POST /api/v1/tenants/{id}/projects`, `GET /api/v1/tenants/{id}/projects` | Create/list projects inside a tenant |
-| **Audit** | `GET /api/v1/audit-events` | Append-only management-plane audit trail (`?tenant_id=...`) |
-| **Virtual Keys** | `POST /api/v1/keys` | Issue `llmp_...` key with budgets & rate limits |
-| | `GET /api/v1/keys` | List virtual keys (masked prefixes only) |
-| | `GET /api/v1/keys/{id}` | Virtual key details & usage totals |
-| | `GET /api/v1/keys/{id}/usage` | Per-key and per-user usage breakdown |
-| | `POST /api/v1/keys/{id}/rotate` | Rotate key (immediate or graceful with `grace_seconds`) |
-| | `POST /api/v1/keys/{id}/revoke` | Immediate kill-switch for compromised keys |
-| | `POST /api/v1/keys/{id}/reset-usage` | Admin reset of consumed tokens/cost after a soft budget is used up |
-| | `POST /api/v1/keys/{id}/revoke-requests` | Submit revocation request with reason for admin review |
-| | `GET /api/v1/keys/revoke-requests` | Admin list revocation requests (`?status=pending\|approved\|rejected`) |
-| | `POST /api/v1/keys/revoke-requests/{id}/review` | Admin approve (revokes key) or reject revocation request |
-| **Inference** | `POST /v1/chat/completions` | Unified chat completions (SSE streaming, `model="auto"`, `X-Cache` / `X-Routed-*` headers) |
-| | `POST /v1/embeddings` | Unified embeddings endpoint |
+| **Upstream 5xx / Timeout** | Circuit breaker increments failures; trips `OPEN` at 5; `5xx` releases reservation (after optional bounded fallback); `504`/stream timeout marks `UNCERTAIN` | Attempt-level ledger + consistent error envelope `{code, message, request_id, retryable}` |
+| **Client Disconnect Mid-Stream** | `finally` settles/releases reservation | Exact provider usage or text-based fallback settlement + terminal error event |
+| **Redis Unavailable** | Not uniformly fail-closed | Explicit fail-closed or degraded policy without silent per-process fallback |
+| **Invalid Production Config** | `Settings.validate_production_settings()` raises `ValueError` at startup | Retained (enforced at boot) |
+| **Worker Crash Mid-Request** | `usage_reservations` row remains `PENDING` until `expires_at` | Background reconciler expires and releases stale reservations |
+
+### 13.3 Reservation State Machine & Remaining Hardening Priorities
+- **Reservation Lifecycle (`PENDING` -> `SETTLED` | `RELEASED` | `UNCERTAIN` | `EXPIRED` — Implemented):** Non-streaming `504` timeouts and streaming `TimeoutError` transitions mark reservations `UNCERTAIN` rather than releasing funds as `$0`; `expire_stale_reservations()` reconciles expired `PENDING` and `UNCERTAIN` rows.
+- **Remaining Hardening Targets:**
+  - *Accounting & Concurrency:* Attempt-level accounting across retries; Redis concurrency lease renewal & ownership-checked release; async PostgreSQL migration to eliminate SQLite event-loop contention.
+  - *Policy & Revocation:* Explicit in-flight revocation semantics; authorization-aware cache namespace + policy fingerprint; bounded probe concurrency & spend quotas.
 
 ---
 
-## 6. Security Controls
+## 14. AI & LLM Gateway Architecture
 
-- **Management vs. Inference Plane Separation:** `/api/v1/*` management routes derive a `RequestPrincipal` from the platform `MANAGEMENT_API_KEY` or a configured `TENANT_MANAGEMENT_KEYS` entry. Route-level permissions distinguish platform admin, tenant admin, developer, and auditor, but the current credential source issues only the first two roles. Without configured management credentials, local development grants a platform admin principal. `/v1/*` inference routes use `Bearer llmp_...` virtual keys when required.
-- **Upstream Keys Encrypted at Rest:** `CredentialCipher` (Fernet) encrypts provider keys in `llm_connections.encrypted_api_key`; GET endpoints only return `masked_api_key`. With no `ENCRYPTION_KEY`, a **stable** dev key is derived (logged as insecure) instead of a random per-process key, so stored credentials stay decryptable; production requires a real `ENCRYPTION_KEY`.
-- **Virtual Keys Peppered & Hashed at Rest:** `virtual_keys.key_hash` stores `HMAC-SHA256(KEY_HASH_PEPPER, raw_key)` digests; plaintext `llmp_...` is returned once on creation/rotation.
-- **Audit Trail & Redaction:** Management mutations are recorded in `audit_events` with actor and request context; revocation approval commits its review, key change, and audit record atomically. Denied management actions (401/403, and denied mutations that return 404 to hide existence) are recorded via a `management.access_denied` audit event, without logging the admin key.
-- **Cross-Tenant Cache Isolation:** `TTLCache` keys include `tenant_id`, `project_id`, and `connection_id`, and only cache `temperature <= 0.01`.
-- **Provider URL Guard:** `validate_base_url()` checks scheme, embedded credentials, and resolved addresses; private addresses are blocked when `ALLOW_PRIVATE_BASE_URLS=false`. Development defaults permit private URLs. The guard **fails closed** on DNS resolution failure; `assert_public_egress()` re-checks before each call; and `build_pinned_http_client()` resolves once, verifies every address is public, and **pins the connection to that IP** (TCP→IP, TLS SNI/cert→hostname) with **redirects disabled**, closing the TOCTOU window and redirect-based SSRF. The pinned client uses `httpx2` (the HTTP library the OpenAI and Anthropic SDKs require); live-verified that both SDKs route through it and TLS verifies against the hostname. Pinning engages only when `ALLOW_PRIVATE_BASE_URLS=false`.
-- **Error and Retry Behavior:** Provider adapters map known SDK errors. Inference-plane responses (HTTP and SSE) return a generic `safe_detail` per error class; the raw upstream string is logged server-side only, never returned (CWE-209). Retry and timeout behavior is not yet one consistent gateway policy across adapters and streaming.
-- **Prompt Trust Model:** Trust is based on provenance, not OpenAI role name: gateway policy and application-controlled system prompts are trusted; all caller-supplied messages (including caller-sent `role: system`), RAG documents, and tool outputs are untrusted.
+### 14.1 Multi-Provider Adapter Factory
+`api/providers.json` defines `29` provider entries (`20` cloud, `3` enterprise, `6` self-hosted). `api/factory.py` maps `adapter_type` to:
+- `openai_compatible.py` (`AsyncOpenAI` — OpenAI, Groq, DeepSeek, Mistral, OpenRouter, Ollama, vLLM, LM Studio, SGLang, LiteLLM, etc.)
+- `anthropic.py` (Native `AsyncAnthropic`)
+- `gemini.py` (Native `google-genai`)
+
+### 14.2 Hybrid Intent & Capability Routing (`model="auto"`)
+1. `classify_query_intent()` combines deterministic regex/structural signals (`helpers/query_router.py`) with `LocalSemanticClassifier` (`helpers/semantic_router.py`, n-gram cosine similarity at `$0` upstream cost) to emit a `RequestIntent(task, role, tier)`.
+2. `InferenceService` filters candidates strictly to **tenant-owned, enabled, `VERIFIED` chat models** matching any explicit `connection_id`, virtual-key `allowed_models`, and `allowed_providers`. If saved connections exist and zero models qualify, it fails closed with `503` before any upstream call.
+3. **Current Limitation:** Candidate scoring currently relies on `api/capabilities.py` and model-name heuristics rather than measured evaluation benchmarks.
+
+### 14.3 Prompt Policy & Role Engine
+- `prompts/profiles.json` defines `10` curated role profiles (`general_assistant`, `senior_backend_engineer`, `principal_cloud_architect`, `security_architect`, `database_engineer`, `ml_llm_engineer`, `devops_engineer`, `data_engineer`, `technical_writer`, `research_analyst`) with `default_max_tokens` caps.
+- Virtual keys configure `prompt_policy` (`raw`, `concise`, `role_concise`). `composer.py` prepends trusted gateway/role instructions without letting caller `role: system` messages bypass the policy.
+
+### 14.4 Cost & Token Accounting
+- Costs are tracked in integer **micro-USD** (`1 USD = 1,000,000 micro-USD`) using `helpers/pricing.py` (versioned pricing catalog). USD-budgeted virtual keys (`max_cost_micro_usd` set) fail closed with `422` when targeting a model without known pricing (`has_known_pricing()`).
+- **Known Gap:** `usage_source` / `price_source` provenance fields are specified in P2.
+
+### 14.5 Adaptive Intelligence Layer (Implemented v1 + P3/P5–P6 Targets)
+Built on **minimum necessary intelligence** (deterministic rules first, local ML second, extra LLM calls only when policy-enabled and measurably justified):
+
+1. **L0 / L1 / L2 Classifier Pipeline:**
+   - **L0 + Local N-Gram (Implemented):** Deterministic regex/structural signals (`helpers/query_router.py`) + `LocalSemanticClassifier` (`helpers/semantic_router.py`).
+   - **L1 / L2 Upgrade (Target):** Local ONNX embeddings (BGE-small / MiniLM / multilingual E5-small) and optional small-LLM fallback for ambiguous requests.
+2. **Adaptive Query Rewriting (`intelligence/query_rewriter.py` — Implemented):**
+   - Applies safe local whitespace/filler normalization when `prompt_policy != "raw"` and `routing_profile != "raw"`, while skipping short queries, code blocks, SQL, JSON, and exact-preservation constraints (`translate`, `verbatim`, etc.). Rewritten text remains **untrusted**.
+3. **Two-Stage Model & Provider Reranking (`intelligence/model_ranker.py`, `provider_ranker.py` — Implemented):**
+   - **Stage 1 (Hard Eligibility Filter):** Enforces tenant ownership, fresh verified access (`MODEL_VERIFICATION_TTL_SECONDS`), capabilities, allowlists, and `private` self-hosted restriction.
+   - **Stage 2 (Quality-Constrained Weighted Scoring):** Enforces `min_quality_score`, then ranks eligible candidates via:
+     $$S(m) = w_q Q + w_c C + w_l L + w_r R + w_f F$$
+     with default weights $Q=0.40$, $C=0.25$, $L=0.15$, $R=0.15$, $F=0.05$.
+   - **Provider Connection Reranking:** Selects the healthiest, lowest-latency connection (`rank_provider_connections()`) when multiple connections serve the same model.
+   - **Optional Response Reranking (Target, disabled by default):** Multi-candidate generation + deterministic validator or judge.
+4. **Adaptive Inference Profiles & Fallback (Implemented):**
+   - `ChatCompletionRequest.routing_profile` supports `auto`, `fast`, `economy`, `quality`, `reasoning`, `private` (self-hosted only), and `raw`.
+   - `RouteDecision.fallbacks` stores up to 1 pre-stream fallback target; `execute_chat_completion()` retries once on `5xx`/`429` and never retries `400`/`401`/`403`/`404` or mid-stream.
+
+| Intelligence Feature | Target Default |
+| --- | --- |
+| Intent, complexity & constraint extraction | Enabled (local) |
+| Query rewriting & lossless compression | Adaptive (skip code/JSON/clear queries) |
+| Model & provider reranking | Enabled for `auto` |
+| Role-based prompt composition | Policy-controlled (`raw` / `concise` / `role_concise`) |
+| Bounded pre-stream fallback | Enabled (`max_attempts = 2`) |
+| LLM-based rewriting, response reranking & semantic cache | Disabled by default |
 
 ---
 
-## 7. Production Scale-Up Path
+## 15. Observability & Configuration Management
 
-| Component | Current (Local / Single-Node) | Production Target |
+### 15.1 Observability (`helpers/observability.py`)
+- **Structured Logging:** JSON logs with `timestamp`, `level`, `logger`, `request_id`, `trace_id`, `span_id`, and event fields (`http.request`, `llm.generation`). Prompts are redacted unless `OBSERVABILITY_LOG_PROMPTS=true`.
+- **Distributed Tracing:** OpenTelemetry SDK + OTLP HTTP exporter (`OTEL_EXPORTER_OTLP_ENDPOINT` for SigNoz/collectors).
+- **LLM Telemetry:** Optional Langfuse integration (`LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, `LANGFUSE_HOST`).
+
+### 15.2 Configuration (`config.py`)
+Loaded via `pydantic-settings` from workspace `.env`, project `.env`, or environment variables:
+- **Runtime:** `ENVIRONMENT` (`development` | `production`), `HOST`, `PORT`, `DATABASE_PATH`, `REDIS_URL`, `REQUEST_TIMEOUT_SECONDS`.
+- **Security:** `ENCRYPTION_KEY`, `KEY_HASH_PEPPER`, `MANAGEMENT_API_KEY`, `TENANT_MANAGEMENT_KEYS`, `REQUIRE_VIRTUAL_KEY`, `TRUST_USER_ID_HEADER`, `ALLOW_PRIVATE_BASE_URLS`.
+- **Bootstrap Fallback:** `OPENAI_API_KEY`, `OPENAI_BASE_URL`, `DEFAULT_MODEL`, `ANTHROPIC_API_KEY`, `GOOGLE_API_KEY` (used only when no saved connections exist in local dev).
+
+---
+
+## 16. Testing, Deployment & Data Lifecycle
+
+- **Verification Command:** `make check` runs `uv run ruff check .`, `uv run ruff format --check .`, and `uv run pytest`.
+- **Current Test Suite:** `166` passed, `0` skipped across `29` test modules in `tests/` against live local PostgreSQL and Redis (including `test_p4_policy_and_wiring.py`, `test_p4_chaos_and_recovery.py`, `test_p4_correctness.py`, shared `_require_eligible_saved_model` explicit/fallback validation, SQLite & live PostgreSQL late reconciliation, `policy_scopes` runtime persistence, Alembic `0003_p4_policies` upgrade, 13-table SQLite-to-PostgreSQL migration, and SQLite/PostgreSQL DAO contract parity).
+- **Consolidated Governance, Accounting & Intelligence Wiring:**
+  - *Policy Hierarchy (`policy_scopes`):* Persisted `platform`, `tenant`, and `project` scopes (`PolicyScopeRecord` in SQLite, PostgreSQL, and InMemory DAOs) are loaded at request time and intersected (`Platform ∩ Tenant ∩ Project ∩ Key ∩ Request`), failing closed (`403`) on empty allowlists or disallowed routing profiles and fingerprinting effective restrictions for cache keys.
+  - *Shared Model Validator & Fallback Consolidation:* `_require_eligible_saved_model()` enforces tenant/project active state, connection ownership/health, model enablement, verification freshness, capability evidence, allowlists, and context limits uniformly across explicit chat, embeddings, and fallback attempts.
+  - *Durable Unbudgeted Reservations & Late Reconciliation:* All keyed inference calls create durable `usage_reservations`; SQLite and PostgreSQL support late reconciliation (`SETTLED_LATE` / `usage_logs` adjustments) and uncertain retention on `504`/timeout/disconnects.
+  - *Operational Telemetry & Shadow Routing:* `InferenceService` records upstream outcomes into `OperationalTelemetryTracker` (excluding 4xx validation errors/cancellations), optionally selects via `pareto_frontier()`, and evaluates `ShadowRouter` configs with zero extra upstream calls.
+- **Transport, Clients & Runbook:** In production mode, `_PinnedTransport` (`helpers/egress.py`) pins a public IP, disables redirects, rejects compressed responses, and enforces a body-byte limit and SSE event limit before SDK parsing even without a valid `Content-Length`. `ProviderClientRegistry` reuses SDK clients with bounded capacity, versioned scope, idle eviction, and in-flight retirement. This is locally tested with fake clients, not measured for actual TCP reuse. Backup/restore and deployment procedures are documented in [operations-runbook.md](docs/operations-runbook.md).
+- **P3 Benchmark-Driven Intelligence (Implemented; ONNX P3.6 Deferred):**
+  - *Evaluation Dataset (`intelligence/eval_dataset.py`, `datasets/eval_v1.json`):* Versioned (`2026-12-v1`), `group_id`-leakage-guarded (`train`/`val`/`test` splits, `65` curated examples across 12 task categories including English, Hindi, Marathi, Romanized Hindi/Marathi, mixed-language technical queries, and adversarial anti-gaming prompts). Deterministic L0+semantic classifier measurement: `ALL` (`n=65`): `accuracy=0.7231` (95% Wilson CI `0.6042–0.8171`), `macro_f1=0.7355`; held-out `TEST` (`n=15`): `accuracy=0.8667` (95% Wilson CI `0.6212–0.9626`), `macro_f1=0.8688`. Classifier p95 latency `<= 2ms`.
+  - *Query Rewriting Evaluation (`evaluate_query_rewriter`):* `100%` protected-segment, numeric-constraint, and negation preservation, `0.0%` harmful rewrite rate, `0.02ms` p95 latency (`n=65`).
+  - *Benchmark Registry (`model_benchmark_results`, Alembic `0002_p3_benchmarks`):* Validated writes (`ModelBenchmarkRecord.validate()` rejects poisoning/out-of-range scores), exact `model_version` matching, `ACTIVE`/`INVALIDATED` lifecycle, and separate `eligibility_quality` (`confidence_lower_bound`, never inflated by priors) vs. `ranking_quality`.
+  - *Pareto Optimization, Operational Telemetry & Shadow Routing:* `pareto_frontier()` & `compare_routing_baselines()` (`model_ranker.py`), bounded in-memory EWMA `OperationalTelemetryTracker` (`operational_scorer.py`, cold-start guarded, excludes client cancellations/4xx), and `ShadowRouter` + `RankingConfig` rollback (`shadow_router.py`, zero extra upstream calls). ONNX (`P3.6`) remains deferred until the corpus expands to ~1,000 examples and demonstrates a concrete accuracy gap.
+- **P2 Freeze Architecture & Explicit Guarantees:**
+  - *Hierarchical Quotas & Atomicity:* `HierarchicalRedisRateLimiter` is wired into `/v1/chat/completions` (sync + stream), `/v1/embeddings`, and fallback attempts (`global`, `tenant`, `workload`, `model`, `conn`); cache hits enforce gateway quotas without consuming upstream `model`/`conn` quotas. Uses per-key Lua scripts for Redis Cluster hash-slot compatibility with idempotent `refund_scope()` guards (`SET NX EX 120`) on partial rejection (weaker than single-key global atomicity on worker crash mid-check; bucket refill recovers over the window).
+  - *Fairness vs Global Concurrency:* `WeightedDeficitScheduler` and `WorkloadIsolationGuard` enforce **process-local** weighted deficit round-robin queuing and workload isolation (`chat`, `stream`, `embeddings`, `probe`, `management`); **cross-worker** global/key concurrency caps are enforced in `RedisConcurrencyLimiter`.
+  - *Configurable DB & Runtime:* `db_thread_pool_limit=32` (`anyio.CapacityLimiter`), `anyio.CancelScope(shield=True)` cleanup, PostgreSQL `alembic_version` startup/readiness checks (`/ready`), and financial-verified `migrate_sqlite_to_postgres()`.
+- **Warm Multi-Worker Benchmark (`scripts/benchmark_gateway.py`, deterministic mocked upstream, 10ms simulated delay, worker spawn & pool warmup excluded via post-warmup barrier):**
+  - *Baseline (before P4.3):* `11` SQL statements/request (`6.99ms` warm single-req). `pg_redis_1w_t1_k1` (100 conc): `286.6 rps`, `p95=332.47ms`; `pg_redis_4w_t1_k1` (100 conc): `371.3 rps`, `p95=246.99ms`; `pg_redis_4w_t10_k50` (100 conc, 10 tenants, 50 keys): `459.0 rps`, `p50=161.08ms`, `p95=197.28ms`, `lag=1.63ms`.
+  - *After P4.3 (single-CTE `settle_usage`, `pg_pool_size=20`/`max_overflow=12`, deduplicated Redis CB lookups):* `8` SQL statements/request (`-27.3%`, `5.76ms` warm single-req). `pg_redis_1w_t1_k1` (100 conc): `320.3 rps`, `p95=297.04ms`; `pg_redis_4w_t1_k1` (100 conc): `493.4 rps` (`+32.9%`), `p95=181.92ms`; `pg_redis_4w_t10_k50` (100 conc, 10 tenants, 50 keys): **`650.3 rps`** (`+41.7%`), `p50=104.73ms`, `p95=133.24ms`, `p99=141.81ms`, `lag=1.81ms`, `tokens_used=1664` (`expected=1664`), `reserved_tokens_after=0`.
+  - *Historical 5s Multi-Tenant Benchmark (`sustained_5s_pg_redis_4w_t10_k50`, 4 workers, 100 concurrent, 10 tenants, 50 keys, mocked 10ms upstream):* Reported `3,717` measured requests and `59,536` total tokens. The total includes four warmup requests: `(3,717 + 4) × 16 = 59,536`; measured requests account for `59,472` tokens. The benchmark script now reports warmup and measured tokens, upstream dispatches, and cache hits separately. These historical throughput and latency figures were not reproduced in the current workspace.
+  - A host-run 30-minute, 100-concurrency, 4-worker mocked-upstream benchmark and PostgreSQL backup/restore drill are recorded in the [P4 acceptance report](docs/P4-acceptance-report.md); this sandbox did not reproduce the live evidence. 250/500-concurrency stress, 24-hour soak, actual outage/recovery, TCP reuse, and deployment rollout remain pending P4 validation.
+
+---
+
+## 17. Architecture Decisions, Known Risks & Technical Debt
+
+| ID | Decision / Risk | Trade-Off / Current Impact |
 | --- | --- | --- |
-| **Database** | SQLite (`Database` + `SqliteDAO`) | PostgreSQL + SQLAlchemy Async + Alembic |
-| **RPM / TPM Limiter** | In-memory or `RedisTokenBucketLimiter` (Lua, via `REDIS_URL`) | Redis Lua token bucket (multi-worker safe) |
-| **Concurrency / Circuit Breaker** | In-memory or `RedisConcurrencyLimiter` (ZSET leases) & `RedisCircuitBreaker` | Redis distributed permits & shared health state |
-| **Response Cache** | Local bounded LRU or `RedisTTLCache` (tenant-isolated) | Redis shared cache (with tenant isolation) |
-| **Management Auth** | Platform and tenant `X-Admin-Key`; role permission checks | Managed OIDC/JWT identity that issues all roles, plus denied-action audit |
-| **Key Encryption & Secrets** | Fernet (`ENCRYPTION_KEY`) + `.env` | Azure Key Vault / AWS KMS envelope encryption + Secret Manager |
-| **Observability** | Structured JSON logs + `X-Request-ID` + `X-Trace-ID` + OTel (`OTEL_EXPORTER_OTLP_ENDPOINT` for SigNoz) + Langfuse | Multi-region OTel collector + dashboards |
-| **Query Router (`auto`)** | Local classifier, name heuristics, capability catalog (unmeasured model scores) | One route decision; versioned task evaluations and measured quality, cost, and latency ranking |
-| **Enterprise Adapters** | `azure`, `bedrock`, `vertex` in registry | Native Azure OpenAI, Bedrock, Vertex AI clients |
+| **ADR-1** | SQLite WAL + `ConnectionDAO` protocol for v1 | Zero external DB setup locally; requires Postgres + Alembic before multi-worker prod |
+| **ADR-2** | Integer micro-USD accounting + `BEGIN IMMEDIATE` | Eliminates float drift and concurrent overspend when budgets are set; optional when unset |
+| **ADR-3** | Local hybrid classifier (`$0` upstream cost) | Sub-millisecond routing without extra LLM calls, but ranking lacks measured eval scores |
+| **Debt-1** | Name-heuristic capability scores (`capabilities.py`) | Replace with measured task benchmark evaluations (P3) |
+| **Debt-2** | Interim static management keys & single-node SQLite | Migrate to OIDC/JWT RBAC (P0) and async PostgreSQL + Alembic (P4) |
+| **Debt-3** | Capability-agnostic verification & explicit/embeddings parity | Add capability-specific probes (`EMBEDDING_VERIFIED`, `TOOLS_VERIFIED`, etc.) (P1) |
 
-The remaining work is staged in [Production Router Specification](docs/production-router-spec.md): finish P0 identity, audit, and provider safety; unify routing and verification in P1; make accounting and streaming correct in P2; measure model ranking in P3; then add migrations, deployment, and operational evidence in P4. This document and the [app state graph](docs/codebase-state-graph.md) should be refreshed when those gates are met.
+---
+
+## 18. Future Architecture & Acceptance Criteria
+
+The engineering roadmap extends [Production Router Specification](docs/production-router-spec.md) from P0–P4 into P5–P6 for the Adaptive Intelligence Layer:
+
+| Stage | Scope | Measurable Exit Criteria |
+| --- | --- | --- |
+| **P0 — Security Boundary** | OIDC/JWT or full RBAC, denied-action audit, fail-closed SSRF/redirects/pinning, encrypted secret blobs, sanitized error envelopes | Cross-tenant tests deny access; forbidden providers receive zero upstream calls; unsafe config fails boot; zero secrets in errors/logs |
+| **P1 — Route Correctness** | Single immutable `RouteDecision` shared across sync/stream/embeddings, verification TTL & credential invalidation, capability negotiation | Streaming and non-streaming pick identical models; stale/denied models never selected; `NO_ELIGIBLE_MODEL` before upstream |
+| **P2 — Accounting** | Mandatory upper-bound reservation, fail-closed unknown pricing, `UNCERTAIN` timeout state & reconciler, provider-reported stream usage | Concurrent budget tests cannot overspend; crashes/timeouts/disconnects reconcile cleanly; zero duplicate ledger settlements |
+| **P3 — Ranking Evidence** | Versioned eval corpus across all prompt genres, L1 ONNX semantic upgrade benchmark, quality-floor + weighted scoring, provider reranking | Offline eval corpus passes quality floors; zero hard-coded model-name bias; fallback caps attempts and spend |
+| **P4 — Operations** | PostgreSQL + Alembic migrations, Redis outage policy, tenant fair scheduling, CI/CD, containers, readiness probes, load/soak tests & restore drills | Multi-worker failover and concurrency tests pass; migration rollback and backup restore verified |
+| **P5 — Adaptive Intelligence** | Conditional deterministic/local query rewriting, lossless prompt compression, adaptive inference profiles (`fast`/`economy`/`quality`/`private`/`raw`), explainability | Rewrites preserve user constraints and skip code/JSON; rewritten text remains untrusted; `intelligence_policy` enforced |
+| **P6 — Premium Optimization** | Optional response reranking (validators/judge), contextual bandit exploration, semantic caching (policy-aware) | Measurable quality/cost lift verified via offline & shadow evals with bounded latency overhead |
+
+### Proposed Gateway Performance Targets (To Be Validated by Load Testing)
+
+| Operation | Proposed Target (P95) |
+| --- | --- |
+| Rule-based intent classification (L0) | `< 2 ms` |
+| Deterministic query rewriting | `< 5 ms` |
+| Model candidate filtering & reranking | `< 5 ms` |
+| Redis rate-limit check | `< 5 ms` |
+| Local semantic classification (L1) | `< 30 ms` |
+| Warm fast-path gateway overhead | `< 50 ms` |
+| Local semantic-path gateway overhead | `< 100 ms` |
+| Additional upstream LLM calls in default routing | `0` |

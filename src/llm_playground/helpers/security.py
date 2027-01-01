@@ -167,3 +167,71 @@ def _check_ip_public(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address, host
         or ip_obj.is_reserved
     ):
         raise SecurityError(f"Resolved IP for '{hostname}' is in a restricted network range.")
+
+
+_ENC_PREFIX = "enc::"
+_SENSITIVE_KEY_PARTS = (
+    "secret",
+    "password",
+    "token",
+    "api_key",
+    "apikey",
+    "private_key",
+    "authorization",
+    "auth_header",
+    "x-api-key",
+    "credential",
+)
+
+
+def _is_sensitive_config_key(key: str) -> bool:
+    normalized = key.strip().lower()
+    return any(part in normalized for part in _SENSITIVE_KEY_PARTS)
+
+
+def encrypt_config_secrets(
+    config: dict[str, object], cipher: CredentialCipher
+) -> dict[str, object]:
+    """Recursively encrypt sensitive string values in connection additional_config."""
+    encrypted: dict[str, object] = {}
+    for key, value in config.items():
+        if isinstance(value, dict):
+            encrypted[key] = encrypt_config_secrets(value, cipher)
+        elif isinstance(value, str) and value and _is_sensitive_config_key(key):
+            if value.startswith(_ENC_PREFIX):
+                encrypted[key] = value
+            else:
+                encrypted[key] = f"{_ENC_PREFIX}{cipher.encrypt(value)}"
+        else:
+            encrypted[key] = value
+    return encrypted
+
+
+def decrypt_config_secrets(
+    config: dict[str, object], cipher: CredentialCipher
+) -> dict[str, object]:
+    """Recursively decrypt enc:: values in connection additional_config."""
+    decrypted: dict[str, object] = {}
+    for key, value in config.items():
+        if isinstance(value, dict):
+            decrypted[key] = decrypt_config_secrets(value, cipher)
+        elif isinstance(value, str) and value.startswith(_ENC_PREFIX):
+            decrypted[key] = cipher.decrypt(value[len(_ENC_PREFIX) :])
+        else:
+            decrypted[key] = value
+    return decrypted
+
+
+def redact_config_secrets(config: dict[str, object]) -> dict[str, object]:
+    """Recursively redact sensitive or encrypted fields before returning connection config."""
+    redacted: dict[str, object] = {}
+    for key, value in config.items():
+        if isinstance(value, dict):
+            redacted[key] = redact_config_secrets(value)
+        elif _is_sensitive_config_key(key) or (
+            isinstance(value, str) and value.startswith(_ENC_PREFIX)
+        ):
+            redacted[key] = "***REDACTED***" if value else ""
+        else:
+            redacted[key] = value
+    return redacted

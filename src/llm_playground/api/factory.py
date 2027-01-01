@@ -12,6 +12,8 @@ def create_provider_adapter(
     base_url: str | None,
     timeout: float = 15.0,
     allow_private_base_urls: bool = True,
+    client_scope: str = "ephemeral",
+    connection_version: int = 0,
 ) -> BaseLLMProvider:
     """Instantiate the appropriate BaseLLMProvider adapter for a ProviderSpec.
 
@@ -32,6 +34,8 @@ def create_provider_adapter(
             base_url=resolved_url,
             timeout=timeout,
             allow_private=allow_private_base_urls,
+            client_scope=client_scope,
+            connection_version=connection_version,
         )
 
     if spec.adapter_type == "gemini":
@@ -43,6 +47,8 @@ def create_provider_adapter(
             base_url=resolved_url,
             timeout=timeout,
             allow_private=allow_private_base_urls,
+            client_scope=client_scope,
+            connection_version=connection_version,
         )
 
     if spec.adapter_type == "openai_compatible":
@@ -58,6 +64,8 @@ def create_provider_adapter(
             base_url=resolved_url,
             timeout=timeout,
             allow_private=allow_private_base_urls,
+            client_scope=client_scope,
+            connection_version=connection_version,
         )
 
     raise ProviderError(

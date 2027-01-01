@@ -1,5 +1,6 @@
 import uuid
 from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 
 import anthropic
 
@@ -9,11 +10,18 @@ from llm_playground.api.base import (
     DiscoveredModel,
     ProviderError,
 )
-from llm_playground.helpers.egress import build_pinned_http_client
+from llm_playground.api.client_registry import client_identity, provider_client_registry
+from llm_playground.helpers.egress import build_pinned_http_client, is_response_limit_error
 from llm_playground.helpers.security import SecurityError
 
 
 def _map_anthropic_error(exc: anthropic.APIError) -> ProviderError:
+    if is_response_limit_error(exc):
+        return ProviderError(
+            "Upstream response violated size or encoding limits.",
+            status_code=502,
+            code="BAD_UPSTREAM_RESPONSE",
+        )
     if isinstance(exc, anthropic.AuthenticationError):
         return ProviderError(str(exc), status_code=401, code="AUTHENTICATION_FAILED")
     if isinstance(exc, anthropic.PermissionDeniedError):
@@ -46,17 +54,21 @@ class AnthropicAdapter(BaseLLMProvider):
         base_url: str | None = None,
         timeout: float = 15.0,
         allow_private: bool = True,
+        client_scope: str = "ephemeral",
+        connection_version: int = 0,
     ) -> None:
         self._api_key = api_key
         self._base_url = base_url
         self._timeout = timeout
         self._allow_private = allow_private
+        self._client_scope = client_scope
+        self._connection_version = connection_version
 
-    def _client(self) -> anthropic.AsyncAnthropic:
+    def _new_client(self) -> anthropic.AsyncAnthropic:
         kwargs: dict[str, object] = {
             "api_key": self._api_key,
             "timeout": self._timeout,
-            "max_retries": 1,
+            "max_retries": 0,
         }
         if self._base_url:
             kwargs["base_url"] = self._base_url.removesuffix("/v1")
@@ -69,6 +81,19 @@ class AnthropicAdapter(BaseLLMProvider):
         if http_client is not None:
             kwargs["http_client"] = http_client
         return anthropic.AsyncAnthropic(**kwargs)  # type: ignore[arg-type]
+
+    @asynccontextmanager
+    async def _client(self) -> AsyncIterator[anthropic.AsyncAnthropic]:
+        key = client_identity(
+            scope=self._client_scope,
+            connection_version=self._connection_version,
+            api_key=self._api_key,
+            base_url=self._base_url or "https://api.anthropic.com",
+            timeout=self._timeout,
+            allow_private=self._allow_private,
+        )
+        async with provider_client_registry.lease(key, self._new_client) as client:
+            yield client
 
     async def validate_connection(self) -> tuple[bool, str]:
         try:

@@ -59,6 +59,24 @@ class ConnectionRecord:
     created_at: datetime
     updated_at: datetime
     tenant_id: str = "default"
+    connection_version: int = 1
+
+
+@dataclass(slots=True)
+class CapabilityVerificationRecord:
+    """Capability-specific verification row for a (connection_id, model_id, capability) tuple."""
+
+    id: UUID
+    connection_id: UUID
+    connection_version: int
+    model_id: str
+    capability: str
+    status: str  # UNVERIFIED | VERIFIED | FAILED | STALE | UNSUPPORTED
+    verified_at: datetime | None
+    expires_at: datetime | None
+    probe_version: str = "v1"
+    latency_ms: int | None = None
+    failure_code: str | None = None
 
 
 @dataclass(slots=True)
@@ -172,12 +190,79 @@ class AuditEventRecord:
     created_at: datetime
 
 
+@dataclass(slots=True)
+class ModelBenchmarkRecord:
+    """Versioned task-specific quality and operational benchmark evidence (P3.2)."""
+
+    id: UUID
+    model_id: str
+    model_version: str
+    connection_id: str
+    task_type: str
+    complexity_level: str
+    dataset_version: str
+    evaluation_version: str
+    quality_score: float
+    confidence_lower_bound: float
+    sample_count: int
+    success_rate: float
+    schema_compliance_rate: float
+    constraint_preservation_rate: float
+    input_tokens_avg: int
+    output_tokens_avg: int
+    cost_micro_usd_avg: int
+    latency_p50_ms: int
+    latency_p95_ms: int
+    evaluated_at: datetime
+    expires_at: datetime
+    status: str = "ACTIVE"
+
+    def validate(self) -> None:
+        """Reject malformed or poisoned benchmark metrics before persistence."""
+        for name, val in (
+            ("quality_score", self.quality_score),
+            ("confidence_lower_bound", self.confidence_lower_bound),
+            ("success_rate", self.success_rate),
+            ("schema_compliance_rate", self.schema_compliance_rate),
+            ("constraint_preservation_rate", self.constraint_preservation_rate),
+        ):
+            if not (0.0 <= val <= 1.0):
+                raise ValueError(f"Benchmark {name} must be in [0.0, 1.0], got {val}")
+        if self.confidence_lower_bound > self.quality_score + 1e-9:
+            raise ValueError("confidence_lower_bound cannot exceed quality_score")
+        if self.sample_count < 1:
+            raise ValueError("Benchmark sample_count must be >= 1")
+        if not self.dataset_version.strip() or not self.evaluation_version.strip():
+            raise ValueError("Benchmark dataset_version and evaluation_version are required")
+
+
+@dataclass(slots=True)
+class PolicyScopeRecord:
+    """Persisted Platform, Tenant, or Project governance policy constraints."""
+
+    scope_type: str  # "platform" | "tenant" | "project"
+    scope_id: str
+    allowed_models: tuple[str, ...] | None = None
+    allowed_providers: tuple[str, ...] | None = None
+    allowed_routing_profiles: tuple[str, ...] | None = None
+    max_input_tokens: int | None = None
+    max_output_tokens: int | None = None
+    max_cost_micro_usd: int | None = None
+    force_prompt_policy: str | None = None
+    allow_caching: bool = True
+    updated_at: datetime | None = None
+
+
 class ConnectionDAO(Protocol):
     """Data Access Object interface for tenants, connections, models, keys, and ledgers."""
 
     def create_tenant(self, record: TenantRecord) -> TenantRecord: ...
+    def get_tenant(self, tenant_id: str) -> TenantRecord | None: ...
     def list_tenants(self, *, tenant_id: str | None = None) -> list[TenantRecord]: ...
     def create_project(self, record: ProjectRecord) -> ProjectRecord: ...
+    def get_project(
+        self, project_id: str, *, tenant_id: str | None = None
+    ) -> ProjectRecord | None: ...
     def list_projects(self, tenant_id: str) -> list[ProjectRecord]: ...
 
     def add_connection(self, record: ConnectionRecord) -> ConnectionRecord: ...
@@ -204,6 +289,27 @@ class ConnectionDAO(Protocol):
         latency_ms: int | None = None,
         tenant_id: str | None = None,
     ) -> bool: ...
+    def invalidate_connection_models(
+        self,
+        connection_id: UUID,
+        *,
+        tenant_id: str | None = None,
+    ) -> int: ...
+    def upsert_capability_verification(
+        self,
+        record: CapabilityVerificationRecord,
+    ) -> CapabilityVerificationRecord: ...
+    def get_capability_verification(
+        self,
+        connection_id: UUID,
+        model_id: str,
+        capability: str,
+    ) -> CapabilityVerificationRecord | None: ...
+    def list_capability_verifications(
+        self,
+        connection_ids: list[UUID],
+        capability: str,
+    ) -> dict[tuple[UUID, str], CapabilityVerificationRecord]: ...
     def list_models(
         self,
         connection_id: UUID | None = None,
@@ -254,6 +360,18 @@ class ConnectionDAO(Protocol):
         reserve_tokens: int = 0,
         reservation_id: UUID | None = None,
     ) -> None: ...
+    def mark_reservation_in_flight(self, reservation_id: UUID) -> bool: ...
+    def mark_reservation_uncertain(self, reservation_id: UUID) -> bool: ...
+    def reconcile_uncertain_usage(
+        self,
+        reservation_id: UUID,
+        *,
+        reconciliation_id: UUID,
+        model: str,
+        provider_code: str,
+        actual_tokens: int,
+        actual_cost_micro_usd: int,
+    ) -> bool: ...
     def expire_stale_reservations(self) -> int: ...
     def prune_terminal_reservations(self, *, older_than_seconds: int = 86400) -> int: ...
     def reset_usage(self, key_id: UUID, *, tenant_id: str | None = None) -> bool: ...
@@ -283,12 +401,24 @@ class ConnectionDAO(Protocol):
 
     def record_audit_event(self, event: AuditEventRecord) -> AuditEventRecord: ...
     def list_audit_events(self, tenant_id: str | None = None) -> list[AuditEventRecord]: ...
+    def upsert_benchmark_result(self, record: ModelBenchmarkRecord) -> ModelBenchmarkRecord: ...
+    def list_benchmark_results(
+        self, model_ids: list[str], task_type: str
+    ) -> list[ModelBenchmarkRecord]: ...
+    def invalidate_model_benchmarks(
+        self, model_id: str, *, model_version: str | None = None
+    ) -> int: ...
+    def get_policy_scope(self, scope_type: str, scope_id: str) -> PolicyScopeRecord | None: ...
+    def upsert_policy_scope(self, record: PolicyScopeRecord) -> PolicyScopeRecord: ...
 
 
 @dataclass
 class InMemoryDAO:
     """Thread-safe in-memory DAO implementation for fast isolated unit tests."""
 
+    capability_verifications: dict[tuple[UUID, str, str], CapabilityVerificationRecord] = field(
+        default_factory=dict
+    )
     tenants: dict[str, TenantRecord] = field(default_factory=dict)
     projects: dict[str, ProjectRecord] = field(default_factory=dict)
     connections: dict[UUID, ConnectionRecord] = field(default_factory=dict)
@@ -297,6 +427,10 @@ class InMemoryDAO:
     usage_logs: list[UsageLogRecord] = field(default_factory=list)
     revocation_requests: dict[UUID, RevocationRequestRecord] = field(default_factory=dict)
     audit_events: list[AuditEventRecord] = field(default_factory=list)
+    benchmark_results: dict[tuple[str, str, str, str, str, str], ModelBenchmarkRecord] = field(
+        default_factory=dict
+    )
+    policy_scopes: dict[tuple[str, str], PolicyScopeRecord] = field(default_factory=dict)
     usage_reset_at: dict[UUID, datetime] = field(default_factory=dict)
     _lock: threading.Lock = field(default_factory=threading.Lock)
 
@@ -321,12 +455,23 @@ class InMemoryDAO:
         self.tenants[record.id] = record
         return record
 
+    def get_tenant(self, tenant_id: str) -> TenantRecord | None:
+        return self.tenants.get(tenant_id)
+
     def list_tenants(self, *, tenant_id: str | None = None) -> list[TenantRecord]:
         return [t for t in self.tenants.values() if tenant_id is None or t.id == tenant_id]
 
     def create_project(self, record: ProjectRecord) -> ProjectRecord:
         self.projects[record.id] = record
         return record
+
+    def get_project(self, project_id: str, *, tenant_id: str | None = None) -> ProjectRecord | None:
+        proj = self.projects.get(project_id)
+        if proj is None:
+            return None
+        if tenant_id is not None and proj.tenant_id != tenant_id:
+            return None
+        return proj
 
     def list_projects(self, tenant_id: str) -> list[ProjectRecord]:
         return [p for p in self.projects.values() if p.tenant_id == tenant_id]
@@ -442,6 +587,54 @@ class InMemoryDAO:
             return True
         return False
 
+    def invalidate_connection_models(
+        self,
+        connection_id: UUID,
+        *,
+        tenant_id: str | None = None,
+    ) -> int:
+        if self.get_connection(connection_id, tenant_id=tenant_id) is None:
+            return 0
+        count = 0
+        for (cid, _), model in self.models.items():
+            if cid == connection_id:
+                model.access_status = "DISCOVERED"
+                model.last_test_latency_ms = None
+                model.last_tested_at = None
+                count += 1
+        for (cid, _, _), cap in self.capability_verifications.items():
+            if cid == connection_id:
+                cap.status = "STALE"
+        return count
+
+    def upsert_capability_verification(
+        self,
+        record: CapabilityVerificationRecord,
+    ) -> CapabilityVerificationRecord:
+        key = (record.connection_id, record.model_id, record.capability)
+        self.capability_verifications[key] = record
+        return record
+
+    def get_capability_verification(
+        self,
+        connection_id: UUID,
+        model_id: str,
+        capability: str,
+    ) -> CapabilityVerificationRecord | None:
+        return self.capability_verifications.get((connection_id, model_id, capability))
+
+    def list_capability_verifications(
+        self,
+        connection_ids: list[UUID],
+        capability: str,
+    ) -> dict[tuple[UUID, str], CapabilityVerificationRecord]:
+        wanted = set(connection_ids)
+        return {
+            (cid, mid): rec
+            for (cid, mid, cap), rec in self.capability_verifications.items()
+            if cid in wanted and cap == capability
+        }
+
     def find_connection_for_model(
         self,
         model_id: str,
@@ -553,6 +746,12 @@ class InMemoryDAO:
                 key.reserved_cost_micro_usd = max(0, key.reserved_cost_micro_usd - amount_micro_usd)
                 key.reserved_tokens = max(0, key.reserved_tokens - reserve_tokens)
 
+    def mark_reservation_in_flight(self, reservation_id: UUID) -> bool:
+        return True
+
+    def mark_reservation_uncertain(self, reservation_id: UUID) -> bool:
+        return True
+
     def expire_stale_reservations(self) -> int:
         return 0
 
@@ -647,3 +846,52 @@ class InMemoryDAO:
         if tenant_id is not None:
             return [e for e in self.audit_events if e.tenant_id == tenant_id]
         return list(self.audit_events)
+
+    def upsert_benchmark_result(self, record: ModelBenchmarkRecord) -> ModelBenchmarkRecord:
+        record.validate()
+        key = (
+            record.model_id,
+            record.model_version,
+            record.connection_id,
+            record.task_type,
+            record.complexity_level,
+            record.dataset_version,
+        )
+        with self._lock:
+            self.benchmark_results[key] = record
+        return record
+
+    def list_benchmark_results(
+        self, model_ids: list[str], task_type: str
+    ) -> list[ModelBenchmarkRecord]:
+        if not model_ids:
+            return []
+        wanted = set(model_ids)
+        with self._lock:
+            return [
+                r
+                for r in self.benchmark_results.values()
+                if r.model_id in wanted and r.task_type == task_type
+            ]
+
+    def invalidate_model_benchmarks(
+        self, model_id: str, *, model_version: str | None = None
+    ) -> int:
+        count = 0
+        with self._lock:
+            for r in self.benchmark_results.values():
+                if r.model_id == model_id and (
+                    model_version is None or r.model_version == model_version
+                ):
+                    r.status = "INVALIDATED"
+                    count += 1
+        return count
+
+    def get_policy_scope(self, scope_type: str, scope_id: str) -> PolicyScopeRecord | None:
+        with self._lock:
+            return self.policy_scopes.get((scope_type, scope_id))
+
+    def upsert_policy_scope(self, record: PolicyScopeRecord) -> PolicyScopeRecord:
+        with self._lock:
+            self.policy_scopes[(record.scope_type, record.scope_id)] = record
+        return record

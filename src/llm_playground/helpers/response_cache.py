@@ -6,6 +6,8 @@ import time
 from collections import OrderedDict
 from dataclasses import dataclass
 
+CACHE_SCHEMA_VERSION = "2026-12-v1"
+
 
 @dataclass(slots=True)
 class _CacheEntry:
@@ -35,22 +37,33 @@ class TTLCache:
         *,
         tenant_id: str = "default",
         project_id: str = "default",
+        authorization_scope: str = "",
+        policy_fingerprint: str = "",
         connection_id: str = "",
+        connection_version: int = 1,
         model: str,
         messages: list[dict[str, str]],
         temperature: float,
         max_tokens: int | None = None,
+        prompt_version: str = "",
+        rewrite_version: str = "",
         extra_params: dict[str, object] | None = None,
     ) -> str:
         payload = json.dumps(
             {
+                "schema_version": CACHE_SCHEMA_VERSION,
                 "tenant_id": tenant_id,
                 "project_id": project_id,
+                "authorization_scope": authorization_scope,
+                "policy_fingerprint": policy_fingerprint,
                 "connection_id": connection_id,
+                "connection_version": connection_version,
                 "model": model,
                 "messages": messages,
-                "temperature": round(temperature, 2),
+                "temperature": float(temperature),
                 "max_tokens": max_tokens,
+                "prompt_version": prompt_version,
+                "rewrite_version": rewrite_version,
                 "extra_params": extra_params or {},
             },
             sort_keys=True,

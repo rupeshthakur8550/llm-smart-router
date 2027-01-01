@@ -8,18 +8,27 @@ from uuid import uuid4
 
 from fastapi import FastAPI, Request
 from fastapi.exception_handlers import http_exception_handler
-from fastapi.responses import Response
+from fastapi.responses import JSONResponse, Response
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from llm_playground.api.client_registry import provider_client_registry
 from llm_playground.config import get_settings
 from llm_playground.dao.base import AuditEventRecord
+from llm_playground.db.postgres import EXPECTED_POSTGRES_SCHEMA_REVISION
 from llm_playground.helpers.observability import configure_logging
 from llm_playground.middleware.body_limit import BodySizeLimitMiddleware
 from llm_playground.middleware.request_id import RequestContextMiddleware, get_current_request_id
 from llm_playground.routers.audit import router as audit_router
 from llm_playground.routers.completions import router as completions_router
 from llm_playground.routers.connections import router as connections_router
-from llm_playground.routers.deps import get_dao, get_observability, get_rate_limiter
+from llm_playground.routers.deps import (
+    get_dao,
+    get_database,
+    get_observability,
+    get_postgres_database,
+    get_rate_limiter,
+    get_redis_client,
+)
 from llm_playground.routers.keys import router as keys_router
 from llm_playground.routers.models import router as models_router
 from llm_playground.routers.providers import router as providers_router
@@ -62,8 +71,30 @@ async def _sweep_stale_reservations() -> None:
         await asyncio.sleep(_SWEEP_INTERVAL_SECONDS)
 
 
+def _validate_startup_schema() -> None:
+    if settings.environment == "production" and settings.database_url.startswith("postgres"):
+        pg = get_postgres_database()
+        ok, current = pg.verify_schema_revision(EXPECTED_POSTGRES_SCHEMA_REVISION)
+        if not ok:
+            raise RuntimeError(
+                f"Incompatible PostgreSQL schema revision: expected "
+                f"{EXPECTED_POSTGRES_SCHEMA_REVISION!r}, found {current!r}"
+            )
+        pool_budget = (
+            settings.gateway_workers
+            * settings.gateway_replicas
+            * (settings.pg_pool_size + settings.pg_max_overflow)
+        )
+        available = pg.max_connections() - settings.pg_headroom_connections
+        if pool_budget > available:
+            raise RuntimeError(
+                "Configured gateway PostgreSQL pool budget exceeds server connection capacity."
+            )
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+    _validate_startup_schema()
     sweeper = asyncio.create_task(_sweep_stale_reservations())
     try:
         yield
@@ -71,6 +102,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         sweeper.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await sweeper
+        await provider_client_registry.aclose()
 
 
 app = FastAPI(
@@ -139,3 +171,47 @@ async def health_check() -> dict[str, object]:
         "version": settings.app_version,
         "llm_configured": bool(settings.openai_api_key),
     }
+
+
+@app.get("/ready", tags=["Health"])
+async def readiness_check() -> Response:
+    """Readiness probe verifying database connectivity, schema revision, and Redis."""
+    checks: dict[str, object] = {}
+    ready = True
+    try:
+        if settings.database_url and settings.database_url.startswith("postgres"):
+            pg = get_postgres_database()
+            await asyncio.to_thread(pg.ping)
+            checks["database"] = "ok"
+            if settings.environment == "production":
+                ok, current = await asyncio.to_thread(
+                    pg.verify_schema_revision, EXPECTED_POSTGRES_SCHEMA_REVISION
+                )
+                checks["schema_revision"] = current
+                if not ok:
+                    ready = False
+        else:
+            db = get_database()
+            await asyncio.to_thread(lambda: db.conn.execute("SELECT 1").fetchone())
+            checks["database"] = "ok"
+    except Exception:
+        checks["database"] = "unavailable"
+        ready = False
+
+    if settings.redis_url:
+        try:
+            client = get_redis_client()
+            if client is not None and await asyncio.to_thread(client.ping):
+                checks["redis"] = "ok"
+            else:
+                checks["redis"] = "unavailable"
+                ready = False
+        except Exception:
+            checks["redis"] = "unavailable"
+            ready = False
+
+    status_code = 200 if ready else 503
+    return JSONResponse(
+        status_code=status_code,
+        content={"status": "ready" if ready else "not_ready", "checks": checks},
+    )

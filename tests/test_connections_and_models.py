@@ -158,13 +158,20 @@ def test_validate_and_crud_connection_masks_api_key(isolated_client: TestClient)
     assert isolated_client.get(f"/api/v1/connections/{conn_id}").status_code == 404
 
 
-def test_ssrf_blocks_private_urls_when_disallowed() -> None:
+def test_ssrf_blocks_private_urls_when_disallowed(monkeypatch: pytest.MonkeyPatch) -> None:
+    import socket
+
     with pytest.raises(SecurityError):
         validate_base_url("http://localhost:11434/v1", allow_private=False)
 
     with pytest.raises(SecurityError):
         validate_base_url("https://127.0.0.1/v1", allow_private=False)
 
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda host, *a, **k: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 0))],
+    )
     assert (
         validate_base_url("https://api.openai.com/v1/", allow_private=False)
         == "https://api.openai.com/v1"
