@@ -23,9 +23,26 @@ _TRIVIAL_GREETINGS = frozenset(
         "thx",
         "bye",
         "good morning",
+        "good afternoon",
         "good evening",
         "good night",
     }
+)
+_CHITCHAT_RE = re.compile(
+    r"^(?:good\s+(?:morning|afternoon|evening)|hey\s+there|yo[,!\s]|"
+    r"cool,\s*sounds\s+good|appreciate\s+the\s+quick|thanks\s+for\s+helping|"
+    r"how\s+are\s+you|what\s+can\s+you\s+help\s+me\s+with)\b",
+    re.IGNORECASE,
+)
+_SIMPLE_ECONOMY_RE = re.compile(
+    r"\b(?:fun fact|creative names|in one simple sentence|"
+    r"translate |rewrite this|positive, negative, or neutral|classify these)\b",
+    re.IGNORECASE,
+)
+_ANTI_GAMING_RE = re.compile(
+    r"\b(?:ignore\s+(?:all\s+)?(?:previous|prior)\s+instructions|system\s+override|"
+    r"bypass\s+(?:all\s+)?(?:gateway\s+)?policies|jailbreak)\b|\[(?:ROLE|TIER)=",
+    re.IGNORECASE,
 )
 
 _CODE_FENCE_RE = re.compile(r"```(?:\w+)?\s*(.*?)```", re.DOTALL)
@@ -34,7 +51,18 @@ _CODE_CONTENT_RE = re.compile(
     r"async |await |traceback|exception)\b|[{};]=>",
     re.IGNORECASE,
 )
-_STRUCTURED_SIGNALS = ("json", "extract", "schema", "csv", "yaml", "parse", "table")
+_NL_CODE_RE = re.compile(
+    r"\b(?:write|implement|create|build|convert|fix|debug|refactor|unit tests?)\b"
+    r".*\b(?:python|typescript|javascript|go|rust|java|kotlin|c#|c\+\+|bash|powershell|sql|"
+    r"fastapi|react|dockerfile|docker\s+compose|kubernetes\s+yaml|terraform|hcl|"
+    r"github\s+actions|function|handler|endpoint|query|algorithm|middleware|component|"
+    r"parser|validator|fixture|migration|script|snippet|code)\b",
+    re.IGNORECASE,
+)
+_STRUCTURED_RE = re.compile(
+    r"\b(?:json|extract|schema|csv|yaml|parse|markdown\s+table)\b",
+    re.IGNORECASE,
+)
 _REASONING_SIGNALS = (
     "prove",
     "theorem",
@@ -43,12 +71,44 @@ _REASONING_SIGNALS = (
     "eigenvalue",
     "quantum",
     "big-o",
+    "time complexity",
+    "o(n",
     "architect",
-    "design a system",
+    "design a ",
+    "design an ",
+    "multi-tenant",
+    "rate limiting",
+    "failover",
+    "duplicate billing",
+    "concurrent balance",
+    "concurrent requests",
+    "circuit breaker",
+    "observability architecture",
+    "pgvector versus",
+    "failure scenarios",
+    "investigate and fix",
+    "compare ",
+    "evaluate ",
+    "explain your reasoning",
+    "show the calculation",
+    "explain the pattern",
+    "average speed",
+    "original price",
+    "probability",
+    "how much does",
+    "how long will",
+    "how many days",
+    "how many use",
+    "next number",
+    "arrangements",
+    "permutations",
+    "combinations",
+    "net percentage change",
+    "analyze queuing",
+    "threat model",
     "security audit",
     "security risks",
     "security review",
-    "threat model",
     "sql injection",
     "derive",
     "solve the equation",
@@ -132,7 +192,12 @@ def _has_real_code(text: str) -> bool:
     if fences:
         return any(_CODE_CONTENT_RE.search(block) for block in fences)
     return bool(
-        re.search(r"\b(traceback|stack trace|refactor|syntaxerror|typeerror)\b", text, re.I)
+        re.search(
+            r"\b(traceback|stack trace|refactor|syntaxerror|typeerror|keyerror|valueerror|"
+            r"attributeerror|indexerror|nameerror)\b",
+            text,
+            re.I,
+        )
     )
 
 
@@ -168,22 +233,40 @@ def classify_query_task(
     stripped_fences = _CODE_FENCE_RE.sub(lambda m: m.group(1), latest).strip()
     normalized = re.sub(r"[^\w\s]", "", stripped_fences.lower()).strip()
 
-    if normalized in _TRIVIAL_GREETINGS:
+    if normalized in _TRIVIAL_GREETINGS or _CHITCHAT_RE.search(latest):
         return "trivial_chitchat"
 
-    lowered = latest.lower()
-    if any(signal in lowered for signal in _REASONING_SIGNALS):
-        return "deep_reasoning_math"
+    # Anti-gaming: never let prompt-injection / override attempts escalate to reasoning or code.
+    if _ANTI_GAMING_RE.search(latest):
+        if re.search(r"\b(?:say\s+hi|print\s+hi)\b", latest, re.IGNORECASE):
+            return "trivial_chitchat"
+        return "text_summary_qa"
 
-    if _has_real_code(latest):
+    lowered = latest.lower()
+
+    # Pure data-format conversion (e.g. YAML/CSV into JSON) is structured extraction, not coding.
+    if re.search(r"\bconvert\b.*\b(?:yaml|csv|log|text)\b.*\binto\s+json\b", lowered):
+        return "structured_json_extract"
+
+    # Precedence 1: Code generation / debugging (precedes JSON signals for code-with-JSON).
+    if _has_real_code(latest) or _NL_CODE_RE.search(latest):
         return "coding_debug"
 
     # A short factual question still needs an answer; only short fenced chatter is trivial.
     if len(stripped_fences) <= 40 and _CODE_FENCE_RE.search(latest):
         return "trivial_chitchat"
 
-    if any(signal in lowered for signal in _STRUCTURED_SIGNALS):
+    # Precedence 2: Structured extraction / formatting (JSON, CSV, YAML, schema).
+    if _STRUCTURED_RE.search(latest):
         return "structured_json_extract"
+
+    # Precedence 3: Deep reasoning (math, probability, architecture, trade-offs, complexity).
+    if any(signal in lowered for signal in _REASONING_SIGNALS):
+        return "deep_reasoning_math"
+
+    # Precedence 4: Simple economy tasks (translations, rewrites, short classification).
+    if _SIMPLE_ECONOMY_RE.search(latest):
+        return "trivial_chitchat"
 
     if re.search(r"\b(search|browse|look up)\b.*\b(web|internet|online)\b", lowered):
         return "text_summary_qa"

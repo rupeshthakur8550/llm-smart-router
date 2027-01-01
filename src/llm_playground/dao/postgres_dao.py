@@ -1910,20 +1910,8 @@ class PostgresDAO:
             )
             return res.rowcount
 
-    def get_policy_scope(self, scope_type: str, scope_id: str) -> PolicyScopeRecord | None:
-        with self._db.engine.connect() as conn:
-            row = (
-                conn.execute(
-                    text(
-                        "SELECT * FROM policy_scopes WHERE scope_type = :stype AND scope_id = :sid"
-                    ),
-                    {"stype": scope_type, "sid": scope_id},
-                )
-                .mappings()
-                .fetchone()
-            )
-        if row is None:
-            return None
+    @staticmethod
+    def _row_to_policy_scope(row: RowMapping) -> PolicyScopeRecord:
         return PolicyScopeRecord(
             scope_type=str(row["scope_type"]),
             scope_id=str(row["scope_id"]),
@@ -1943,6 +1931,63 @@ class PostgresDAO:
             allow_caching=bool(row["allow_caching"]),
             updated_at=row["updated_at"],
         )
+
+    def get_policy_scope(self, scope_type: str, scope_id: str) -> PolicyScopeRecord | None:
+        with self._db.engine.connect() as conn:
+            row = (
+                conn.execute(
+                    text(
+                        "SELECT * FROM policy_scopes WHERE scope_type = :stype AND scope_id = :sid"
+                    ),
+                    {"stype": scope_type, "sid": scope_id},
+                )
+                .mappings()
+                .fetchone()
+            )
+        if row is None:
+            return None
+        return self._row_to_policy_scope(row)
+
+    def get_policy_scopes_batch(
+        self, tenant_id: str, project_id: str
+    ) -> tuple[PolicyScopeRecord | None, PolicyScopeRecord | None, PolicyScopeRecord | None]:
+        """Fetch platform, tenant, and project policy scopes in a single round-trip."""
+        with self._db.engine.connect() as conn:
+            rows = (
+                conn.execute(
+                    text(
+                        "SELECT * FROM policy_scopes WHERE "
+                        "(scope_type = 'platform' AND scope_id = 'platform') "
+                        "OR (scope_type = 'tenant' AND scope_id = :tid) "
+                        "OR (scope_type = 'project' AND scope_id = :pid)"
+                    ),
+                    {"tid": tenant_id, "pid": project_id},
+                )
+                .mappings()
+                .fetchall()
+            )
+        by_type = {str(r["scope_type"]): self._row_to_policy_scope(r) for r in rows}
+        return by_type.get("platform"), by_type.get("tenant"), by_type.get("project")
+
+    def get_tenant_project_active(
+        self, tenant_id: str, project_id: str
+    ) -> tuple[bool | None, bool | None]:
+        """Return (tenant_is_active, project_is_active) in one round-trip."""
+        with self._db.engine.connect() as conn:
+            row = conn.execute(
+                text(
+                    "SELECT t.is_active AS t_active, p.is_active AS p_active "
+                    "FROM tenants t "
+                    "LEFT JOIN projects p ON p.id = :pid AND p.tenant_id = t.id "
+                    "WHERE t.id = :tid"
+                ),
+                {"tid": tenant_id, "pid": project_id},
+            ).fetchone()
+        if row is None:
+            return None, None
+        t_active = bool(row[0]) if row[0] is not None else None
+        p_active = bool(row[1]) if row[1] is not None else None
+        return t_active, p_active
 
     def upsert_policy_scope(self, record: PolicyScopeRecord) -> PolicyScopeRecord:
         now = record.updated_at or datetime.now(UTC)

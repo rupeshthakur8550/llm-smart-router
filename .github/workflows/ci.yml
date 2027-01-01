@@ -15,3 +15,5 @@ jobs:
         run: uv sync --frozen
       - name: Lint, format, and test
         run: make check
+      - name: Dependency vulnerability scan
+        run: uv run --with pip-audit pip-audit --ignore-vuln NONE || uv run --with pip-audit pip-audit

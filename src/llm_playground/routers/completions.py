@@ -90,6 +90,10 @@ def _to_policy_scope(rec: PolicyScopeRecord | None) -> PolicyScope | None:
 def _load_policy_scopes(
     dao: ConnectionDAO, tenant_id: str, project_id: str
 ) -> tuple[PolicyScope | None, PolicyScope | None, PolicyScope | None]:
+    get_batch = getattr(dao, "get_policy_scopes_batch", None)
+    if get_batch is not None:
+        plat, ten, proj = get_batch(tenant_id, project_id)
+        return _to_policy_scope(plat), _to_policy_scope(ten), _to_policy_scope(proj)
     get_scope = getattr(dao, "get_policy_scope", None)
     if get_scope is None:
         return None, None, None

@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from fastapi import Header, HTTPException
 
 from llm_playground.config import get_settings
+from llm_playground.helpers.oidc_jwt import verify_management_jwt
 
 
 @dataclass(frozen=True, slots=True)
@@ -17,13 +18,38 @@ class RequestPrincipal:
 
 
 def get_management_principal(
+    authorization: str | None = Header(default=None),
     x_admin_key: str | None = Header(default=None),
     x_tenant_id: str | None = Header(default=None),
     x_project_id: str | None = Header(default=None),
     x_actor_id: str | None = Header(default=None),
 ) -> RequestPrincipal:
-    """Derive management scope from a configured credential, never tenant headers alone."""
+    """Derive management scope from OIDC/JWT Bearer token or configured static admin key."""
     settings = get_settings()
+    if authorization and authorization.lower().startswith("bearer "):
+        token = authorization[7:].strip()
+        if token.startswith("llmp_"):
+            raise HTTPException(
+                status_code=403,
+                detail="Virtual API keys cannot authenticate to management endpoints.",
+            )
+        claims = verify_management_jwt(token, settings=settings)
+        if "platform_admin" not in claims.roles and x_tenant_id and x_tenant_id != claims.tenant_id:
+            raise HTTPException(status_code=403, detail="Tenant access denied.")
+        return RequestPrincipal(
+            tenant_id=(
+                (x_tenant_id or claims.tenant_id)
+                if "platform_admin" in claims.roles
+                else claims.tenant_id
+            ),
+            project_id=x_project_id or claims.project_id,
+            user_id=claims.subject,
+            roles=claims.roles,
+        )
+
+    if settings.oidc_required:
+        raise HTTPException(status_code=401, detail="OIDC Bearer token is required.")
+
     if (
         x_admin_key
         and settings.management_api_key

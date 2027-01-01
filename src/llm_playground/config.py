@@ -76,6 +76,13 @@ class Settings(BaseSettings):
     semantic_cache_threshold: float = 0.92
     bandit_exploration_rate: float = 0.0
 
+    # OIDC / JWT Administrative Authentication
+    oidc_issuer: str = ""
+    oidc_audience: str = ""
+    oidc_jwks_url: str = ""
+    oidc_jwks_json: str = ""
+    oidc_required: bool = False
+
     @model_validator(mode="before")
     @classmethod
     def _strip_surrounding_env_quotes(cls, data: object) -> object:
