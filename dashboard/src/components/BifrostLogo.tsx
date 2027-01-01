@@ -1,0 +1,119 @@
+export type LogoVariant = "v1" | "v2" | "v3" | "v4" | "v5" | "v6";
+
+export const LOGO_VARIANTS: Array<{ id: LogoVariant; name: string; desc: string }> = [
+  { id: "v1", name: "V1 · Classic Circuit", desc: "Bold navy-to-teal converging nodes" },
+  { id: "v2", name: "V2 · Bifröst Prism", desc: "Multi-spectrum bridge gradient" },
+  { id: "v3", name: "V3 · Precision Thin", desc: "Sleek fine-line circuit traces" },
+  { id: "v4", name: "V4 · Squircle Badge", desc: "App-icon badge with white knockout" },
+  { id: "v5", name: "V5 · Dual-Tone Fork", desc: "Two-tone outer chevron & inner fork" },
+  { id: "v6", name: "V6 · Adaptive Mono", desc: "Crisp monochrome for Dark & Cream" }
+];
+
+export function BifrostLogo({
+  variant = "v1",
+  className = "h-8 w-8"
+}: {
+  variant?: LogoVariant;
+  className?: string;
+}) {
+  if (variant === "v4") {
+    return (
+      <svg viewBox="0 0 64 64" fill="none" className={className}>
+        <defs>
+          <linearGradient id="bf-v4" x1="6" y1="32" x2="58" y2="32" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stopColor="#1e2a6e" />
+            <stop offset="100%" stopColor="#0f8b8d" />
+          </linearGradient>
+        </defs>
+        <rect x="2" y="2" width="60" height="60" rx="16" fill="url(#bf-v4)" />
+        <g stroke="#ffffff" strokeWidth="4.2" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M26 16 L51 32 L26 48" />
+          <path d="M16 26 H25 L31 32 H49" />
+          <path d="M21 38 H25 L31 32" />
+        </g>
+        <circle cx="24" cy="16" r="4.5" fill="url(#bf-v4)" stroke="#ffffff" strokeWidth="3.5" />
+        <circle cx="14" cy="26" r="4.5" fill="url(#bf-v4)" stroke="#ffffff" strokeWidth="3.5" />
+        <circle cx="19" cy="38" r="4.5" fill="url(#bf-v4)" stroke="#ffffff" strokeWidth="3.5" />
+        <circle cx="24" cy="48" r="4.5" fill="url(#bf-v4)" stroke="#ffffff" strokeWidth="3.5" />
+      </svg>
+    );
+  }
+
+  if (variant === "v3") {
+    return (
+      <svg viewBox="0 0 64 64" fill="none" className={className}>
+        <defs>
+          <linearGradient id="bf-v3" x1="6" y1="32" x2="58" y2="32" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stopColor="#38bdf8" />
+            <stop offset="100%" stopColor="#2dd4bf" />
+          </linearGradient>
+        </defs>
+        <g stroke="url(#bf-v3)" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M26 12 L55 32 L26 52" />
+          <path d="M13 24 H25 L33 32 H53" />
+          <path d="M19 40 H25 L33 32" />
+        </g>
+        <circle cx="24" cy="12" r="4.5" fill="var(--bg-card)" stroke="url(#bf-v3)" strokeWidth="3" />
+        <circle cx="10" cy="24" r="4.5" fill="var(--bg-card)" stroke="url(#bf-v3)" strokeWidth="3" />
+        <circle cx="16" cy="40" r="4.5" fill="var(--bg-card)" stroke="url(#bf-v3)" strokeWidth="3" />
+        <circle cx="24" cy="52" r="4.5" fill="var(--bg-card)" stroke="url(#bf-v3)" strokeWidth="3" />
+        <circle cx="55" cy="32" r="2.5" fill="#2dd4bf" />
+      </svg>
+    );
+  }
+
+  if (variant === "v5") {
+    return (
+      <svg viewBox="0 0 64 64" fill="none" className={className}>
+        <path
+          d="M26 12 L56 32 L26 52"
+          stroke="#0ea5e9"
+          strokeWidth="5.5"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+        <path
+          d="M13 24 H25 L33 32 H53 M19 40 H25 L33 32"
+          stroke="#8b5cf6"
+          strokeWidth="5"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+        <circle cx="24" cy="12" r="5" fill="var(--bg-card)" stroke="#0ea5e9" strokeWidth="4" />
+        <circle cx="10" cy="24" r="5" fill="var(--bg-card)" stroke="#8b5cf6" strokeWidth="4" />
+        <circle cx="16" cy="40" r="5" fill="var(--bg-card)" stroke="#8b5cf6" strokeWidth="4" />
+        <circle cx="24" cy="52" r="5" fill="var(--bg-card)" stroke="#0ea5e9" strokeWidth="4" />
+      </svg>
+    );
+  }
+
+  const gradId = variant === "v2" ? "bf-v2" : variant === "v6" ? "bf-v6" : "bf-v1";
+  const strokeRef = variant === "v6" ? "currentColor" : `url(#${gradId})`;
+
+  return (
+    <svg viewBox="0 0 64 64" fill="none" className={className}>
+      <defs>
+        <linearGradient id="bf-v1" x1="6" y1="32" x2="58" y2="32" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#1e2a6e" />
+          <stop offset="55%" stopColor="#1c5d82" />
+          <stop offset="100%" stopColor="#1c8b8d" />
+        </linearGradient>
+        <linearGradient id="bf-v2" x1="6" y1="12" x2="58" y2="52" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#6366f1" />
+          <stop offset="40%" stopColor="#0ea5e9" />
+          <stop offset="75%" stopColor="#10b981" />
+          <stop offset="100%" stopColor="#f59e0b" />
+        </linearGradient>
+      </defs>
+      <g stroke={strokeRef} strokeWidth="5.5" strokeLinecap="round" strokeLinejoin="round">
+        <path d="M26 12 L56 32 L26 52" />
+        <path d="M13 24 H25 L33 32 H53" />
+        <path d="M19 40 H25 L33 32" />
+      </g>
+      <circle cx="24" cy="12" r="5" fill="var(--bg-card)" stroke={strokeRef} strokeWidth="4.2" />
+      <circle cx="10" cy="24" r="5" fill="var(--bg-card)" stroke={strokeRef} strokeWidth="4.2" />
+      <circle cx="16" cy="40" r="5" fill="var(--bg-card)" stroke={strokeRef} strokeWidth="4.2" />
+      <circle cx="24" cy="52" r="5" fill="var(--bg-card)" stroke={strokeRef} strokeWidth="4.2" />
+    </svg>
+  );
+}

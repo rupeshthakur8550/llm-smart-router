@@ -16,7 +16,8 @@ import {
   FiSun,
   FiUsers
 } from "react-icons/fi";
-import { TbRoute } from "react-icons/tb";
+import { FiX } from "react-icons/fi";
+import { BifrostLogo, LOGO_VARIANTS, type LogoVariant } from "./components/BifrostLogo";
 import { apiFetch, loadAuth, saveAuth, type AuthConfig } from "./api";
 import { OverviewView } from "./components/OverviewView";
 import { CallersView } from "./components/CallersView";
@@ -80,6 +81,16 @@ export function App() {
   const [tokenInput, setTokenInput] = useState("");
   const [tab, setTab] = useState<TabId>("overview");
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [logoVariant, setLogoVariant] = useState<LogoVariant>(() => {
+    try {
+      const saved = localStorage.getItem("llm_bifrost_logo_variant") as LogoVariant | null;
+      if (saved && LOGO_VARIANTS.some((v) => v.id === saved)) return saved;
+    } catch {
+      // ignore
+    }
+    return "v1";
+  });
+  const [logoModalOpen, setLogoModalOpen] = useState(false);
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({
     observability: true,
     governance: true,
@@ -155,6 +166,15 @@ export function App() {
     setOverview(null);
   }
 
+  function selectLogo(v: LogoVariant) {
+    setLogoVariant(v);
+    try {
+      localStorage.setItem("llm_bifrost_logo_variant", v);
+    } catch {
+      // ignore
+    }
+  }
+
   function toggleGroup(key: string) {
     setOpenGroups((prev) => ({ ...prev, [key]: !prev[key] }));
   }
@@ -185,9 +205,7 @@ export function App() {
         <Card className="w-full max-w-md p-7">
           <form onSubmit={handleLogin} className="space-y-5">
             <div className="flex items-center gap-3">
-              <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-sky-500/15 text-[var(--accent-primary)]">
-                <TbRoute className="h-6 w-6" />
-              </div>
+              <BifrostLogo variant={logoVariant} className="h-11 w-11 shrink-0" />
               <div>
                 <h1 className="text-lg font-semibold text-[var(--text-primary)]">
                   LLM-Bifröst Control Plane
@@ -259,16 +277,19 @@ export function App() {
         >
           {/* Brand + Collapse Toggle */}
           <div className="flex h-16 shrink-0 items-center justify-between border-b border-[var(--border-subtle)] px-4">
-            <div className="flex items-center gap-2.5 overflow-hidden">
-              <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-sky-500/15 text-[var(--accent-primary)]">
-                <TbRoute className="h-5 w-5" />
-              </div>
+            <button
+              type="button"
+              onClick={() => setLogoModalOpen(true)}
+              title="Click to preview 6 logo variants"
+              className="flex items-center gap-2.5 overflow-hidden text-left transition hover:opacity-85"
+            >
+              <BifrostLogo variant={logoVariant} className="h-8 w-8 shrink-0" />
               {!sidebarCollapsed && (
                 <span className="truncate text-base font-semibold tracking-tight text-[var(--text-primary)]">
                   llm<span className="text-[var(--accent-primary)]">Bifröst</span>
                 </span>
               )}
-            </div>
+            </button>
             <button
               type="button"
               onClick={() => setSidebarCollapsed((c) => !c)}
@@ -454,6 +475,50 @@ export function App() {
           </main>
         </div>
       </div>
+
+      {logoModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-[2px]">
+          <Card className="w-full max-w-2xl p-6">
+            <div className="mb-4 flex items-center justify-between border-b border-[var(--border-subtle)] pb-3">
+              <div>
+                <h3 className="text-base font-semibold text-[var(--text-primary)]">
+                  LLM-Bifröst Logo Variants
+                </h3>
+                <p className="text-xs text-[var(--text-muted)]">
+                  Click any variant to apply it live across the sidebar & login screen
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setLogoModalOpen(false)}
+                className="rounded-lg p-1.5 text-[var(--text-muted)] hover:bg-[var(--bg-muted)] hover:text-[var(--text-primary)]"
+              >
+                <FiX className="h-5 w-5" />
+              </button>
+            </div>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              {LOGO_VARIANTS.map((v) => (
+                <button
+                  key={v.id}
+                  type="button"
+                  onClick={() => selectLogo(v.id)}
+                  className={`flex flex-col items-center rounded-xl border p-4 text-center transition ${
+                    logoVariant === v.id
+                      ? "border-[var(--accent-primary)] bg-[var(--bg-elevated)] ring-1 ring-[var(--accent-primary)]"
+                      : "border-[var(--border-subtle)] bg-[var(--bg-card)] hover:border-[var(--border-strong)]"
+                  }`}
+                >
+                  <BifrostLogo variant={v.id} className="h-14 w-14" />
+                  <div className="mt-3 text-xs font-semibold text-[var(--text-primary)]">
+                    {v.name}
+                  </div>
+                  <div className="mt-0.5 text-[11px] text-[var(--text-muted)]">{v.desc}</div>
+                </button>
+              ))}
+            </div>
+          </Card>
+        </div>
+      )}
     </SkeletonTheme>
   );
 }
