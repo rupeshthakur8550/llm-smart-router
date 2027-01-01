@@ -282,20 +282,18 @@ export function App() {
         >
           {/* Brand + Collapse Toggle */}
           <div
-            className={`flex shrink-0 items-center border-b border-[var(--border-subtle)] transition-all ${
-              sidebarCollapsed
-                ? "flex-col justify-center gap-2 py-3 px-2"
-                : "h-16 justify-between px-4"
+            className={`flex h-16 shrink-0 items-center border-b border-[var(--border-subtle)] ${
+              sidebarCollapsed ? "justify-center px-2" : "justify-between px-4"
             }`}
           >
-            <button
-              type="button"
-              onClick={() => setLogoModalOpen(true)}
-              title="Click to preview 6 logo variants"
-              className="flex items-center gap-2.5 text-left transition hover:opacity-85"
-            >
-              <BifrostLogo variant={logoVariant} className="h-8 w-8 shrink-0" />
-              {!sidebarCollapsed && (
+            {!sidebarCollapsed && (
+              <button
+                type="button"
+                onClick={() => setLogoModalOpen(true)}
+                title="Click to preview 6 logo variants"
+                className="flex items-center gap-2.5 text-left transition hover:opacity-85"
+              >
+                <BifrostLogo variant={logoVariant} className="h-8 w-8 shrink-0" />
                 <div className="leading-none">
                   <div className="font-display flex items-center gap-1.5 text-[17px] font-bold tracking-tight">
                     <span className="rounded bg-[var(--bg-muted)] px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-widest text-[var(--text-secondary)]">
@@ -309,13 +307,13 @@ export function App() {
                     Smart Router
                   </div>
                 </div>
-              )}
-            </button>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setSidebarCollapsed((c) => !c)}
               title={sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"}
-              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[var(--text-muted)] transition hover:bg-[var(--bg-muted)] hover:text-[var(--text-primary)]"
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--text-muted)] transition hover:bg-[var(--bg-muted)] hover:text-[var(--text-primary)]"
             >
               <FiSidebar className="h-4 w-4" />
             </button>
@@ -421,13 +419,30 @@ export function App() {
         {/* Right Column: Sticky Header + Independently Scrollable Main */}
         <div className="flex flex-1 flex-col overflow-hidden">
           <header className="flex h-16 shrink-0 flex-wrap items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--bg-card)]/80 px-6 backdrop-blur-md">
-            <div>
-              <h2 className="text-base font-semibold text-[var(--text-primary)]">
-                {ALL_LABELS[tab]}
-              </h2>
-              <p className="text-[11px] text-[var(--text-muted)]">
-                Multi-tenant routing, Langfuse traces, and financial governance
-              </p>
+            <div className="flex items-center gap-3.5">
+              {sidebarCollapsed && (
+                <button
+                  type="button"
+                  onClick={() => setLogoModalOpen(true)}
+                  title="Click to preview 6 logo variants"
+                  className="flex items-center gap-2 border-r border-[var(--border-subtle)] pr-3.5 transition hover:opacity-85"
+                >
+                  <BifrostLogo variant={logoVariant} className="h-8 w-8 shrink-0" />
+                  <span className="font-display hidden text-sm font-bold tracking-tight sm:inline">
+                    <span className="bg-gradient-to-r from-violet-500 via-sky-500 to-emerald-500 bg-clip-text text-transparent">
+                      Bifröst
+                    </span>
+                  </span>
+                </button>
+              )}
+              <div>
+                <h2 className="text-base font-semibold text-[var(--text-primary)]">
+                  {ALL_LABELS[tab]}
+                </h2>
+                <p className="text-[11px] text-[var(--text-muted)]">
+                  Multi-tenant routing, Langfuse traces, and financial governance
+                </p>
+              </div>
             </div>
             <div className="flex items-center gap-2.5">
               {themeToggleBtn}
