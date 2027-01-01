@@ -27,11 +27,23 @@ _TRIVIAL_GREETINGS = frozenset(
         "good night",
     }
 )
+_SIMPLE_ECONOMY_RE = re.compile(
+    r"\b(?:how are you|thanks for helping|what can you help|fun fact|creative names|"
+    r"in one simple sentence|capital of |who invented|translate |rewrite this|"
+    r"positive, negative, or neutral|classify these)\b",
+    re.IGNORECASE,
+)
 
 _CODE_FENCE_RE = re.compile(r"```(?:\w+)?\s*(.*?)```", re.DOTALL)
 _CODE_CONTENT_RE = re.compile(
     r"\b(def |class |import |from |return |function |const |let |var |select |insert |update |"
     r"async |await |traceback|exception)\b|[{};]=>",
+    re.IGNORECASE,
+)
+_NL_CODE_RE = re.compile(
+    r"\b(?:write|implement|create|convert|fix|debug|refactor|unit tests?)\b"
+    r".*\b(?:python|typescript|javascript|sql|fastapi|react|function|endpoint|query|"
+    r"algorithm|middleware|component|code)\b",
     re.IGNORECASE,
 )
 _STRUCTURED_SIGNALS = ("json", "extract", "schema", "csv", "yaml", "parse", "table")
@@ -43,8 +55,35 @@ _REASONING_SIGNALS = (
     "eigenvalue",
     "quantum",
     "big-o",
+    "time complexity",
+    "o(n",
     "architect",
-    "design a system",
+    "design a ",
+    "design an ",
+    "multi-tenant",
+    "rate limiting",
+    "failover",
+    "duplicate billing",
+    "concurrent balance",
+    "concurrent requests",
+    "circuit breaker",
+    "observability architecture",
+    "pgvector versus",
+    "failure scenarios",
+    "investigate and fix",
+    "compare ",
+    "evaluate ",
+    "explain your reasoning",
+    "show the calculation",
+    "explain the pattern",
+    "average speed",
+    "original price",
+    "probability",
+    "how much does",
+    "how long will",
+    "how many days",
+    "how many use",
+    "next number",
     "security audit",
     "security risks",
     "security review",
@@ -172,18 +211,21 @@ def classify_query_task(
         return "trivial_chitchat"
 
     lowered = latest.lower()
+    if any(signal in lowered for signal in _STRUCTURED_SIGNALS):
+        return "structured_json_extract"
+
+    if _has_real_code(latest) or _NL_CODE_RE.search(latest):
+        return "coding_debug"
+
     if any(signal in lowered for signal in _REASONING_SIGNALS):
         return "deep_reasoning_math"
 
-    if _has_real_code(latest):
-        return "coding_debug"
+    if _SIMPLE_ECONOMY_RE.search(latest):
+        return "trivial_chitchat"
 
     # A short factual question still needs an answer; only short fenced chatter is trivial.
     if len(stripped_fences) <= 40 and _CODE_FENCE_RE.search(latest):
         return "trivial_chitchat"
-
-    if any(signal in lowered for signal in _STRUCTURED_SIGNALS):
-        return "structured_json_extract"
 
     if re.search(r"\b(search|browse|look up)\b.*\b(web|internet|online)\b", lowered):
         return "text_summary_qa"

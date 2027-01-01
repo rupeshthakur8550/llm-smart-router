@@ -52,7 +52,7 @@ from llm_playground.schemas.completions import (
     ChatCompletionChoice,
     ChatCompletionRequest,
     ChatCompletionResponse,
-    ChatMessage,
+    ChatResponseMessage,
     EmbeddingDataItem,
     EmbeddingRequest,
     EmbeddingResponse,
@@ -1197,7 +1197,7 @@ class InferenceService:
             choices=[
                 ChatCompletionChoice(
                     index=0,
-                    message=ChatMessage(role="assistant", content=result.content),
+                    message=ChatResponseMessage(role="assistant", content=result.content),
                     finish_reason=result.finish_reason,
                 )
             ],

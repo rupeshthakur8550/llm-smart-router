@@ -9,6 +9,11 @@ class ChatMessage(BaseModel):
     content: str = Field(..., min_length=1)
 
 
+class ChatResponseMessage(BaseModel):
+    role: Literal["system", "user", "assistant"] = "assistant"
+    content: str = ""
+
+
 class ChatCompletionRequest(BaseModel):
     model: str = Field(..., min_length=1, max_length=256)
     messages: list[ChatMessage] = Field(..., min_length=1)
@@ -28,7 +33,7 @@ class ChatCompletionRequest(BaseModel):
 
 class ChatCompletionChoice(BaseModel):
     index: int = 0
-    message: ChatMessage
+    message: ChatResponseMessage | ChatMessage
     finish_reason: str = "stop"
 
 
