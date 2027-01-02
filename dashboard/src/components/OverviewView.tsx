@@ -2,27 +2,15 @@ import {
   Area,
   AreaChart,
   CartesianGrid,
-  Cell,
-  Line,
-  LineChart,
-  Pie,
-  PieChart,
   ResponsiveContainer,
   Tooltip,
   XAxis,
   YAxis
 } from "recharts";
-import {
-  FiActivity,
-  FiCheckCircle,
-  FiCpu,
-  FiDollarSign,
-  FiUsers,
-  FiZap
-} from "react-icons/fi";
+import { FiArrowDownRight, FiArrowUpRight } from "react-icons/fi";
 import type { CallerRecord, OverviewResponse, TraceItem } from "../types";
-import { Badge, Card, SpotlightCard } from "./ui";
-import { MiniSparkline, SegmentedBar, TooltipBox } from "./OverviewVariants";
+import { Card, SpotlightCard } from "./ui";
+import { TooltipBox } from "./OverviewVariants";
 
 const TIER_COLORS: Record<string, string> = {
   economy: "#0ea5e9",
@@ -31,9 +19,164 @@ const TIER_COLORS: Record<string, string> = {
   reasoning: "#f59e0b"
 };
 
+function DeltaPill({
+  label,
+  tone = "positive"
+}: {
+  label: string;
+  tone?: "positive" | "negative" | "neutral";
+}) {
+  const cls =
+    tone === "positive"
+      ? "bg-emerald-500/12 text-emerald-700 dark:text-emerald-300"
+      : tone === "negative"
+        ? "bg-rose-500/12 text-rose-700 dark:text-rose-300"
+        : "bg-[var(--bg-muted)] text-[var(--text-secondary)]";
+  return (
+    <span className={`rounded-md px-2 py-0.5 font-mono text-[11px] font-medium ${cls}`}>
+      {label}
+    </span>
+  );
+}
+
+function SemiArcGauge({
+  value,
+  label,
+  footerLabel,
+  footerValue
+}: {
+  value: number | string;
+  label: string;
+  footerLabel: string;
+  footerValue: string | number;
+}) {
+  const r = 64;
+  const halfCircumference = Math.PI * r;
+  const progress = 0.72;
+  const dashOffset = halfCircumference * (1 - progress);
+
+  return (
+    <Card className="flex flex-col justify-between p-5">
+      <div className="text-sm font-semibold text-[var(--text-primary)]">Active Callers</div>
+
+      <div className="relative mx-auto my-2 flex flex-col items-center justify-center">
+        <svg viewBox="0 0 160 95" className="h-28 w-44">
+          <path
+            d="M 16 84 A 64 64 0 0 1 144 84"
+            fill="none"
+            stroke="var(--bg-muted)"
+            strokeWidth="10"
+            strokeLinecap="round"
+          />
+          <path
+            d="M 16 84 A 64 64 0 0 1 144 84"
+            fill="none"
+            stroke="#34d399"
+            strokeWidth="10"
+            strokeLinecap="round"
+            strokeDasharray={halfCircumference}
+            strokeDashoffset={dashOffset}
+          />
+        </svg>
+        <div className="-mt-11 text-center">
+          <div className="text-2xl font-semibold tabular-nums tracking-tight text-[var(--text-primary)]">
+            {value}
+          </div>
+          <div className="text-[11px] text-[var(--text-muted)]">{label}</div>
+        </div>
+      </div>
+
+      <div className="flex items-center justify-between border-t border-[var(--border-subtle)] pt-3 text-xs">
+        <span className="text-[var(--text-muted)]">{footerLabel}</span>
+        <span className="font-mono font-semibold text-[var(--text-primary)]">{footerValue}</span>
+      </div>
+    </Card>
+  );
+}
+
+function RoutingFunnelCard({
+  total,
+  verified,
+  settled,
+  errors
+}: {
+  total: number;
+  verified: number;
+  settled: number;
+  errors: number;
+}) {
+  const safeTotal = Math.max(1, total);
+  const stages = [
+    { label: "Incoming", count: total, pct: 100 },
+    { label: "Classified", count: total, pct: 100 },
+    { label: "Dispatched", count: Math.max(0, total - errors), pct: Math.round(((total - errors) / safeTotal) * 100) },
+    { label: "Settled", count: settled || verified, pct: Math.round(((settled || verified) / safeTotal) * 100) }
+  ];
+
+  // 24 vertical pill bars (6 per stage) matching the Skymetrics conversion funnel
+  const bars: Array<{ height: number; active: boolean }> = [];
+  stages.forEach((st) => {
+    const baseH = Math.max(18, st.pct);
+    for (let i = 0; i < 6; i++) {
+      bars.push({
+        height: i === 0 ? baseH : Math.max(14, baseH - i * 4),
+        active: i === 0
+      });
+    }
+  });
+
+  return (
+    <Card className="flex flex-col justify-between p-5">
+      <div className="flex items-start justify-between gap-4">
+        <div>
+          <h3 className="text-sm font-semibold text-[var(--text-primary)]">Routing pipeline</h3>
+          <p className="mt-0.5 text-xs text-[var(--text-muted)]">
+            Request flow from intake to ledger settlement
+          </p>
+        </div>
+        <div className="text-right">
+          <div className="text-[11px] text-[var(--text-muted)]">Completion rate</div>
+          <div className="mt-0.5 flex items-center justify-end gap-1.5">
+            <span className="text-xl font-semibold tabular-nums text-[var(--text-primary)]">
+              {stages[2].pct}%
+            </span>
+            <DeltaPill label={`${total} req`} tone="positive" />
+          </div>
+        </div>
+      </div>
+
+      <div className="mt-5">
+        <div className="grid grid-cols-4 gap-2 text-xs font-semibold tabular-nums text-[var(--text-primary)]">
+          {stages.map((s) => (
+            <div key={s.label}>{s.pct}%</div>
+          ))}
+        </div>
+        <div className="my-2.5 flex h-28 items-end gap-1.5">
+          {bars.map((b, i) => (
+            <div
+              key={i}
+              style={{ height: `${b.height}%` }}
+              className={`flex-1 rounded-full transition-all duration-300 ${
+                b.active ? "bg-emerald-400" : "bg-[var(--bg-muted)]"
+              }`}
+            />
+          ))}
+        </div>
+        <div className="grid grid-cols-4 gap-2 pt-1 text-xs">
+          {stages.map((s) => (
+            <div key={s.label}>
+              <div className="text-[11px] text-[var(--text-muted)]">{s.label}</div>
+              <div className="font-mono font-semibold text-[var(--text-primary)]">{s.count}</div>
+            </div>
+          ))}
+        </div>
+      </div>
+    </Card>
+  );
+}
+
 export function OverviewView({
   data,
-  traces = [],
   callers = [],
   connectionsCount = 0,
   verifiedModelsCount = 0,
@@ -49,464 +192,304 @@ export function OverviewView({
   auditEventsCount?: number;
 }) {
   const { kpis } = data;
-  const reqSpark = data.timeseries.map((t) => t.requests);
-  const costSpark = data.timeseries.map((t) => t.cost_usd);
 
   const kpiCards = [
     {
       title: "Total Requests",
+      pill: `${kpis.success_rate_pct}% ok`,
+      tone: "positive" as const,
       value: kpis.total_requests.toLocaleString(),
-      sub: `${kpis.success_count} ok · ${kpis.error_count} errors`,
-      icon: <FiActivity className="h-4 w-4 text-sky-500" />,
-      spark: reqSpark,
-      color: "#0ea5e9"
+      up: true,
+      sub: `Across ${kpis.active_callers} active callers`
     },
     {
-      title: "Success Rate",
-      value: `${kpis.success_rate_pct}%`,
-      sub: `Cache hit ${kpis.cache_hit_rate_pct}%`,
-      icon: <FiCheckCircle className="h-4 w-4 text-emerald-500" />,
-      spark: [95, 98, 99, kpis.success_rate_pct],
-      color: "#10b981"
+      title: "Errors",
+      pill: `${kpis.error_count} failed`,
+      tone: kpis.error_count > 0 ? ("negative" as const) : ("positive" as const),
+      value: kpis.error_count.toLocaleString(),
+      up: kpis.error_count === 0,
+      sub: `Cache hit ${kpis.cache_hit_rate_pct}%`
     },
     {
       title: "Settled Spend",
+      pill: `$${kpis.reserved_cost_usd.toFixed(3)} hold`,
+      tone: "neutral" as const,
       value: `$${kpis.actual_cost_usd.toFixed(4)}`,
-      sub: `$${kpis.reserved_cost_usd.toFixed(4)} reserved`,
-      icon: <FiDollarSign className="h-4 w-4 text-amber-500" />,
-      spark: costSpark,
-      color: "#f59e0b"
+      up: true,
+      sub: "Atomic reservation ledger"
     },
     {
       title: "Total Tokens",
+      pill: `${data.window_hours}h`,
+      tone: "neutral" as const,
       value: kpis.total_tokens.toLocaleString(),
-      sub: `Window: ${data.window_hours}h`,
-      icon: <FiCpu className="h-4 w-4 text-violet-500" />,
-      spark: reqSpark.map((r) => r * 80),
-      color: "#8b5cf6"
+      up: true,
+      sub: `Blended $${
+        kpis.total_tokens > 0
+          ? ((kpis.actual_cost_usd / kpis.total_tokens) * 1000).toFixed(4)
+          : "0.0000"
+      }/1K`
     },
     {
-      title: "Latency p50 / p95",
+      title: "Median Latency",
+      pill: `p95 ${kpis.latency_p95_ms}ms`,
+      tone: "positive" as const,
       value: `${kpis.latency_p50_ms} ms`,
-      sub: `p95 ${kpis.latency_p95_ms} ms · p99 ${kpis.latency_p99_ms} ms`,
-      icon: <FiZap className="h-4 w-4 text-cyan-500" />,
-      spark: [kpis.latency_p50_ms, kpis.latency_p95_ms, kpis.latency_p99_ms],
-      color: "#06b6d4"
-    },
-    {
-      title: "Active Callers",
-      value: kpis.active_callers.toLocaleString(),
-      sub: data.langfuse.configured ? "Langfuse Connected" : "Local Telemetry",
-      icon: <FiUsers className="h-4 w-4 text-indigo-500" />,
-      spark: [1, Math.max(1, kpis.active_callers)],
-      color: "#6366f1"
+      up: true,
+      sub: `p99 tail ${kpis.latency_p99_ms} ms`
     }
   ];
 
-  const tierItems = data.tier_breakdown.map((t) => ({ label: t.tier, value: t.count }));
+  const totalTierCount =
+    data.tier_breakdown.reduce((acc, t) => acc + t.count, 0) || 1;
 
   return (
-    <div className="space-y-6">
-      {/* Row 1: 6 Spotlight KPI Cards */}
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
+    <div className="space-y-5">
+      {/* Row 1: 5-Card Skymetrics KPI Strip */}
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5">
         {kpiCards.map((k) => (
-          <SpotlightCard key={k.title} className="p-4">
-            <div className="flex items-center justify-between text-xs font-medium text-[var(--text-muted)]">
-              <span>{k.title}</span>
-              {k.icon}
+          <SpotlightCard key={k.title} className="group p-4">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-medium text-[var(--text-muted)]">{k.title}</span>
+              <DeltaPill label={k.pill} tone={k.tone} />
             </div>
-            <div className="mt-2 flex items-end justify-between gap-2">
-              <div className="text-xl font-semibold tracking-tight text-[var(--text-primary)]">
+            <div className="mt-2.5 flex items-center gap-2">
+              <span className="text-2xl font-semibold tabular-nums tracking-tight text-[var(--text-primary)]">
                 {k.value}
-              </div>
-              <MiniSparkline values={k.spark} color={k.color} />
+              </span>
+              <span
+                className={`inline-flex h-5 w-5 items-center justify-center rounded-full transition-transform duration-200 group-hover:scale-110 ${
+                  k.up
+                    ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-300"
+                    : "bg-rose-500/15 text-rose-600 dark:text-rose-300"
+                }`}
+              >
+                {k.up ? (
+                  <FiArrowUpRight className="h-3 w-3" />
+                ) : (
+                  <FiArrowDownRight className="h-3 w-3" />
+                )}
+              </span>
             </div>
             <div className="mt-1.5 text-[11px] text-[var(--text-muted)]">{k.sub}</div>
           </SpotlightCard>
         ))}
       </div>
 
-      {/* Row 2: Traffic & Routing Split */}
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
-        <Card className="p-5 lg:col-span-2">
-          <div className="mb-4 flex items-center justify-between">
+      {/* Row 2: Hero Throughput Chart + Vertical Pill Routing Funnel */}
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+        <Card className="p-5 lg:col-span-7">
+          <div className="mb-4 flex flex-wrap items-start justify-between gap-4">
             <div>
               <h3 className="text-sm font-semibold text-[var(--text-primary)]">
-                Request Volume & Error Trend
+                Requests & Errors
               </h3>
-              <p className="text-xs text-[var(--text-muted)]">
-                Hourly gateway completions vs. errors
+              <p className="mt-0.5 text-xs text-[var(--text-muted)]">
+                Completions {kpis.success_rate_pct}% healthy across {data.window_hours}h window
               </p>
             </div>
-            <Badge variant="info">Live</Badge>
+            <div className="flex items-center gap-6">
+              <div>
+                <div className="flex items-center gap-1.5 text-[11px] text-[var(--text-muted)]">
+                  <span className="h-2 w-2 rounded-full bg-emerald-500" />
+                  Total requests
+                </div>
+                <div className="mt-0.5 flex items-center gap-1.5">
+                  <span className="text-xl font-semibold tabular-nums text-[var(--text-primary)]">
+                    {kpis.total_requests.toLocaleString()}
+                  </span>
+                  <DeltaPill label={`${kpis.success_rate_pct}%`} tone="positive" />
+                </div>
+              </div>
+              <div>
+                <div className="flex items-center gap-1.5 text-[11px] text-[var(--text-muted)]">
+                  <span className="h-2 w-2 rounded-full bg-slate-400" />
+                  Errors
+                </div>
+                <div className="mt-0.5 flex items-center gap-1.5">
+                  <span className="text-xl font-semibold tabular-nums text-[var(--text-primary)]">
+                    {kpis.error_count}
+                  </span>
+                  <DeltaPill
+                    label={kpis.error_count === 0 ? "0%" : `${kpis.error_count}`}
+                    tone={kpis.error_count > 0 ? "negative" : "neutral"}
+                  />
+                </div>
+              </div>
+            </div>
           </div>
-          <div className="h-64">
+
+          <div className="h-60">
             <ResponsiveContainer width="100%" height="100%">
               <AreaChart data={data.timeseries}>
                 <defs>
-                  <linearGradient id="v1Req" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="5%" stopColor="#0ea5e9" stopOpacity={0.35} />
-                    <stop offset="95%" stopColor="#0ea5e9" stopOpacity={0.0} />
+                  <linearGradient id="skyReq" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="5%" stopColor="#10b981" stopOpacity={0.22} />
+                    <stop offset="95%" stopColor="#10b981" stopOpacity={0.0} />
                   </linearGradient>
                 </defs>
-                <CartesianGrid strokeDasharray="3 3" stroke="var(--chart-grid)" />
-                <XAxis dataKey="bucket" tick={{ fill: "var(--chart-axis)", fontSize: 11 }} />
-                <YAxis tick={{ fill: "var(--chart-axis)", fontSize: 11 }} />
+                <CartesianGrid strokeDasharray="3 3" stroke="var(--chart-grid)" vertical={false} />
+                <XAxis
+                  dataKey="bucket"
+                  tick={{ fill: "var(--chart-axis)", fontSize: 11 }}
+                  axisLine={false}
+                  tickLine={false}
+                />
+                <YAxis
+                  tick={{ fill: "var(--chart-axis)", fontSize: 11 }}
+                  axisLine={false}
+                  tickLine={false}
+                />
                 <Tooltip content={<TooltipBox />} />
                 <Area
                   type="monotone"
                   name="Requests"
                   dataKey="requests"
-                  stroke="#0ea5e9"
-                  strokeWidth={2}
-                  fill="url(#v1Req)"
+                  stroke="#10b981"
+                  strokeWidth={2.2}
+                  fill="url(#skyReq)"
                 />
                 <Area
                   type="monotone"
                   name="Errors"
                   dataKey="errors"
-                  stroke="#f43f5e"
-                  strokeWidth={2}
-                  fillOpacity={0.15}
-                  fill="#f43f5e"
+                  stroke="#94a3b8"
+                  strokeWidth={1.8}
+                  fillOpacity={0.08}
+                  fill="#94a3b8"
                 />
               </AreaChart>
             </ResponsiveContainer>
           </div>
         </Card>
 
-        <Card className="flex flex-col justify-between p-5">
-          <div>
-            <h3 className="mb-1 text-sm font-semibold text-[var(--text-primary)]">
-              Routing Tier Split
-            </h3>
-            <p className="text-xs text-[var(--text-muted)]">
-              Query Analyzer tier distribution
-            </p>
-          </div>
-          <div className="relative my-2 h-48">
-            <ResponsiveContainer width="100%" height="100%">
-              <PieChart>
-                <Pie
-                  data={data.tier_breakdown}
-                  dataKey="count"
-                  nameKey="tier"
-                  innerRadius={52}
-                  outerRadius={78}
-                  paddingAngle={4}
-                  strokeWidth={0}
-                >
-                  {data.tier_breakdown.map((entry) => (
-                    <Cell
-                      key={entry.tier}
-                      fill={TIER_COLORS[entry.tier] ?? "#64748b"}
-                    />
-                  ))}
-                </Pie>
-                <Tooltip content={<TooltipBox />} />
-              </PieChart>
-            </ResponsiveContainer>
-            <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center">
-              <span className="text-xl font-bold text-[var(--text-primary)]">
-                {kpis.total_requests}
-              </span>
-              <span className="text-[10px] uppercase tracking-wider text-[var(--text-muted)]">
-                Routed
-              </span>
-            </div>
-          </div>
-          <SegmentedBar items={tierItems} colors={TIER_COLORS} />
-        </Card>
+        <div className="lg:col-span-5">
+          <RoutingFunnelCard
+            total={kpis.total_requests}
+            verified={verifiedModelsCount}
+            settled={data.reservation_states.SETTLED ?? kpis.success_count}
+            errors={kpis.error_count}
+          />
+        </div>
       </div>
 
-      {/* Row 3: Spend Curve + Top Models + Latency & Cache SLOs */}
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
-        <Card className="p-5">
-          <div className="mb-3 flex items-center justify-between">
-            <div>
-              <h3 className="text-sm font-semibold text-[var(--text-primary)]">
-                Spend Burn (USD)
-              </h3>
-              <p className="text-xs text-[var(--text-muted)]">Hourly settled cost</p>
-            </div>
-            <span className="font-mono text-xs font-semibold text-emerald-500">
-              ${kpis.actual_cost_usd.toFixed(4)}
-            </span>
-          </div>
-          <div className="h-48">
-            <ResponsiveContainer width="100%" height="100%">
-              <LineChart data={data.timeseries}>
-                <CartesianGrid strokeDasharray="3 3" stroke="var(--chart-grid)" />
-                <XAxis dataKey="bucket" tick={{ fill: "var(--chart-axis)", fontSize: 10 }} />
-                <YAxis tick={{ fill: "var(--chart-axis)", fontSize: 10 }} />
-                <Tooltip content={<TooltipBox />} />
-                <Line
-                  type="monotone"
-                  name="Cost ($)"
-                  dataKey="cost_usd"
-                  stroke="#10b981"
-                  strokeWidth={2.5}
-                  dot={{ r: 3, fill: "#10b981" }}
-                />
-              </LineChart>
-            </ResponsiveContainer>
-          </div>
-        </Card>
+      {/* Row 3: Semi-Arc Gauge + Segmented Mix & Infra + Clean Top Callers Table */}
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+        <div className="lg:col-span-3">
+          <SemiArcGauge
+            value={kpis.active_callers}
+            label="Unique Callers"
+            footerLabel="Total Reservations"
+            footerValue={Object.values(data.reservation_states).reduce((a, b) => a + b, 0)}
+          />
+        </div>
 
-        <Card className="flex flex-col justify-between p-5">
+        <Card className="flex flex-col justify-between p-5 lg:col-span-5">
           <div>
-            <div className="mb-3 flex items-center justify-between">
-              <div>
-                <h3 className="text-sm font-semibold text-[var(--text-primary)]">
-                  Top Models & Share
-                </h3>
-                <p className="text-xs text-[var(--text-muted)]">
-                  Requests, tokens & cost per model
-                </p>
-              </div>
-              <Badge variant="accent">{data.top_models.length} active</Badge>
-            </div>
-            <div className="space-y-3 text-xs">
-              {data.top_models.length === 0 ? (
-                <div className="py-8 text-center text-[var(--text-muted)]">
-                  No model dispatches yet.
-                </div>
-              ) : (
-                data.top_models.slice(0, 4).map((m) => {
-                  const pct =
-                    kpis.total_requests > 0
-                      ? Math.round((m.requests / kpis.total_requests) * 100)
-                      : 0;
-                  return (
-                    <div key={m.model} className="space-y-1">
-                      <div className="flex items-center justify-between">
-                        <span className="font-mono font-semibold text-[var(--text-primary)]">
-                          {m.model}
-                        </span>
-                        <span className="font-mono text-[11px] text-[var(--text-muted)]">
-                          {m.requests} req ({pct}%) · ${m.cost_usd.toFixed(4)}
-                        </span>
-                      </div>
-                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-muted)]">
-                        <div
-                          className="h-full rounded-full bg-violet-500"
-                          style={{ width: `${pct}%` }}
-                        />
-                      </div>
-                    </div>
-                  );
-                })
-              )}
-            </div>
-          </div>
-          <div className="mt-4 grid grid-cols-2 gap-2 border-t border-[var(--border-subtle)] pt-3 text-xs">
-            <div>
-              <div className="text-[10px] text-[var(--text-muted)]">Total Tokens</div>
-              <div className="font-mono font-semibold text-[var(--text-primary)]">
-                {kpis.total_tokens.toLocaleString()}
-              </div>
-            </div>
-            <div className="text-right">
-              <div className="text-[10px] text-[var(--text-muted)]">Verified Catalog</div>
-              <div className="font-mono font-semibold text-emerald-500">
-                {verifiedModelsCount}/{totalModelsCount}
-              </div>
-            </div>
-          </div>
-        </Card>
-
-        <Card className="p-5">
-          <div className="mb-3 flex items-center justify-between">
-            <div>
-              <h3 className="text-sm font-semibold text-[var(--text-primary)]">
-                Latency Percentiles & Cache
-              </h3>
-              <p className="text-xs text-[var(--text-muted)]">End-to-end gateway timing</p>
-            </div>
-            <Badge variant="success">{kpis.success_rate_pct}% ok</Badge>
-          </div>
-          <div className="space-y-3 text-xs">
-            {[
-              { label: "p50 Median", val: kpis.latency_p50_ms, max: 3000, color: "bg-sky-500" },
-              { label: "p95 Tail", val: kpis.latency_p95_ms, max: 5000, color: "bg-amber-500" },
-              { label: "p99 Peak", val: kpis.latency_p99_ms, max: 5000, color: "bg-rose-500" }
-            ].map((lat) => {
-              const pct = Math.min(100, Math.round((lat.val / lat.max) * 100));
-              return (
-                <div key={lat.label} className="space-y-1">
-                  <div className="flex justify-between text-[var(--text-secondary)]">
-                    <span>{lat.label}</span>
-                    <span className="font-mono font-semibold text-[var(--text-primary)]">
-                      {lat.val} ms
-                    </span>
-                  </div>
-                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-muted)]">
-                    <div className={`h-full rounded-full ${lat.color}`} style={{ width: `${pct}%` }} />
-                  </div>
-                </div>
-              );
-            })}
-            <div className="mt-3 grid grid-cols-2 gap-2 pt-1">
-              <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-2.5">
-                <div className="text-[10px] text-[var(--text-muted)]">Cache Hit Rate</div>
-                <div className="mt-0.5 font-mono text-sm font-semibold text-[var(--text-primary)]">
-                  {kpis.cache_hit_rate_pct}%
-                </div>
-              </div>
-              <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-2.5">
-                <div className="text-[10px] text-[var(--text-muted)]">Cost / 1K Tok</div>
-                <div className="mt-0.5 font-mono text-sm font-semibold text-[var(--text-primary)]">
-                  $
-                  {kpis.total_tokens > 0
-                    ? ((kpis.actual_cost_usd / kpis.total_tokens) * 1000).toFixed(4)
-                    : "0.0000"}
-                </div>
-              </div>
-            </div>
-          </div>
-        </Card>
-      </div>
-
-      {/* Row 4: Top Callers + Recent Live Traces + Governance & Infra Health */}
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
-        <Card className="p-5">
-          <div className="mb-3 flex items-center justify-between">
-            <h3 className="text-sm font-semibold text-[var(--text-primary)]">Top Callers</h3>
-            <Badge variant="neutral">{callers.length} total</Badge>
-          </div>
-          <div className="space-y-2.5 text-xs">
-            {callers.length === 0 ? (
-              <div className="py-8 text-center text-[var(--text-muted)]">No callers yet.</div>
-            ) : (
-              callers.slice(0, 5).map((c) => (
-                <div
-                  key={`${c.virtual_key_id}-${c.user_id}`}
-                  className="flex items-center justify-between rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2"
-                >
-                  <div>
-                    <div className="font-semibold text-[var(--text-primary)]">{c.user_id}</div>
-                    <div className="text-[11px] text-[var(--text-muted)]">
-                      {c.tenant_id} / {c.project_id} · {c.top_model ?? "—"}
-                    </div>
-                  </div>
-                  <div className="text-right font-mono">
-                    <div className="text-[var(--text-primary)]">{c.requests} req</div>
-                    <div className="text-[11px] text-[var(--text-muted)]">
-                      ${c.cost_used_usd.toFixed(4)}
-                    </div>
-                  </div>
-                </div>
-              ))
-            )}
-          </div>
-        </Card>
-
-        <Card className="p-5">
-          <div className="mb-3 flex items-center justify-between">
             <h3 className="text-sm font-semibold text-[var(--text-primary)]">
-              Recent Routed Traces
+              Routing Tiers & Catalog
             </h3>
-            <Badge variant="info">{traces.length} logged</Badge>
-          </div>
-          <div className="space-y-2.5 text-xs">
-            {traces.length === 0 ? (
-              <div className="py-8 text-center text-[var(--text-muted)]">No traces yet.</div>
-            ) : (
-              traces.slice(0, 5).map((t) => (
-                <div
-                  key={`${t.request_id}-${t.timestamp}`}
-                  className="flex items-center justify-between rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2"
-                >
-                  <div className="min-w-0 pr-2">
-                    <div className="flex items-center gap-1.5">
-                      <span className="font-semibold text-[var(--text-primary)]">{t.user_id}</span>
-                      <span className="truncate font-mono text-[11px] text-[var(--accent-primary)]">
-                        {t.model}
-                      </span>
-                    </div>
-                    <div className="truncate text-[11px] text-[var(--text-muted)]">
-                      {t.routed_task} · {t.routed_role}
-                    </div>
-                  </div>
-                  <div className="shrink-0 text-right">
-                    <Badge variant={t.status === "success" ? "success" : "danger"}>
-                      {t.latency_ms.toFixed(0)} ms
-                    </Badge>
-                  </div>
-                </div>
-              ))
-            )}
-          </div>
-        </Card>
-
-        <Card className="flex flex-col justify-between p-5">
-          <div>
-            <div className="mb-3 flex items-center justify-between">
-              <h3 className="text-sm font-semibold text-[var(--text-primary)]">
-                Governance & Infra Health
-              </h3>
-              <Badge variant={data.langfuse.configured ? "success" : "neutral"}>
-                {data.langfuse.configured ? "Langfuse On" : "Local Mode"}
-              </Badge>
-            </div>
-            <div className="grid grid-cols-2 gap-2.5 text-xs">
-              <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3">
+            <div className="mt-3 grid grid-cols-4 gap-3 text-xs">
+              <div>
                 <div className="text-[11px] text-[var(--text-muted)]">Connections</div>
-                <div className="mt-1 text-lg font-semibold text-[var(--text-primary)]">
+                <div className="mt-0.5 font-mono text-sm font-semibold text-[var(--text-primary)]">
                   {connectionsCount}
                 </div>
               </div>
-              <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3">
-                <div className="text-[11px] text-[var(--text-muted)]">Verified Models</div>
-                <div className="mt-1 text-lg font-semibold text-emerald-500">
-                  {verifiedModelsCount}
-                  <span className="text-xs font-normal text-[var(--text-muted)]">
-                    /{totalModelsCount}
-                  </span>
+              <div>
+                <div className="text-[11px] text-[var(--text-muted)]">Verified</div>
+                <div className="mt-0.5 font-mono text-sm font-semibold text-[var(--text-primary)]">
+                  {verifiedModelsCount}/{totalModelsCount}
                 </div>
               </div>
-              <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3">
-                <div className="text-[11px] text-[var(--text-muted)]">Audit Events</div>
-                <div className="mt-1 text-lg font-semibold text-[var(--text-primary)]">
-                  {auditEventsCount}
+              <div>
+                <div className="text-[11px] text-[var(--text-muted)]">Audit Logs</div>
+                <div className="mt-0.5 font-mono text-sm font-semibold text-[var(--text-primary)]">
+                  {auditEventsCount.toLocaleString()}
                 </div>
               </div>
-              <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3">
-                <div className="text-[11px] text-[var(--text-muted)]">Reservations</div>
-                <div className="mt-1 text-lg font-semibold text-[var(--text-primary)]">
-                  {Object.values(data.reservation_states).reduce((a, b) => a + b, 0)}
+              <div>
+                <div className="text-[11px] text-[var(--text-muted)]">Langfuse</div>
+                <div className="mt-0.5 font-mono text-sm font-semibold text-[var(--text-primary)]">
+                  {data.langfuse.configured ? "On" : "Local"}
                 </div>
               </div>
             </div>
           </div>
 
-          <div className="mt-4 space-y-3 border-t border-[var(--border-subtle)] pt-3 text-xs">
-            <div className="space-y-1">
-              <div className="flex justify-between text-[11px]">
-                <span className="text-[var(--text-muted)]">Gateway Success vs Errors</span>
-                <span className="font-mono text-[var(--text-primary)]">
-                  {kpis.success_count} ok / {kpis.error_count} err
+          <div className="my-4 flex h-2.5 w-full overflow-hidden rounded-full bg-[var(--bg-muted)]">
+            {data.tier_breakdown.map((t) => (
+              <div
+                key={t.tier}
+                style={{
+                  width: `${(t.count / totalTierCount) * 100}%`,
+                  backgroundColor: TIER_COLORS[t.tier] ?? "#64748b"
+                }}
+                className="h-full"
+              />
+            ))}
+          </div>
+
+          <div className="grid grid-cols-2 gap-x-6 gap-y-2 text-xs">
+            {data.tier_breakdown.map((t) => (
+              <div key={t.tier} className="flex items-center justify-between">
+                <span className="flex items-center gap-2 capitalize text-[var(--text-secondary)]">
+                  <span
+                    className="h-2 w-2 rounded-full"
+                    style={{ backgroundColor: TIER_COLORS[t.tier] ?? "#64748b" }}
+                  />
+                  {t.tier}
+                </span>
+                <span className="font-mono font-semibold text-[var(--text-primary)]">
+                  {t.count}
                 </span>
               </div>
-              <div className="flex h-2 w-full overflow-hidden rounded-full bg-[var(--bg-muted)]">
-                <div
-                  className="h-full bg-emerald-500"
-                  style={{ width: `${kpis.success_rate_pct}%` }}
-                />
-                <div
-                  className="h-full bg-rose-500"
-                  style={{ width: `${Math.max(0, 100 - kpis.success_rate_pct)}%` }}
-                />
+            ))}
+            {data.top_models.slice(0, 2).map((m) => (
+              <div key={m.model} className="flex items-center justify-between">
+                <span className="flex items-center gap-2 truncate text-[var(--text-secondary)]">
+                  <span className="h-2 w-2 rounded-full bg-indigo-400" />
+                  <span className="truncate font-mono">{m.model}</span>
+                </span>
+                <span className="font-mono font-semibold text-[var(--text-primary)]">
+                  {m.requests}
+                </span>
               </div>
+            ))}
+          </div>
+        </Card>
+
+        <Card className="flex flex-col justify-between p-5 lg:col-span-4">
+          <h3 className="mb-3 text-sm font-semibold text-[var(--text-primary)]">
+            Usage by Caller
+          </h3>
+          <div className="space-y-2.5 text-xs">
+            <div className="grid grid-cols-3 text-[11px] font-medium text-[var(--text-muted)]">
+              <span>Caller</span>
+              <span className="text-center">Requests</span>
+              <span className="text-right">Spend</span>
             </div>
-            {Object.keys(data.reservation_states).length > 0 && (
-              <div className="flex flex-wrap gap-1.5">
-                {Object.entries(data.reservation_states).map(([st, cnt]) => (
-                  <Badge key={st} variant={st === "SETTLED" ? "success" : "info"}>
-                    {st}: {cnt}
-                  </Badge>
-                ))}
+            {callers.slice(0, 4).map((c) => (
+              <div
+                key={`${c.virtual_key_id}-${c.user_id}`}
+                className="grid grid-cols-3 items-center py-1"
+              >
+                <span className="truncate font-medium text-[var(--text-primary)]">
+                  {c.user_id}
+                </span>
+                <span className="flex items-center justify-center gap-1 font-mono text-[var(--text-secondary)]">
+                  {c.requests}
+                  <span className="inline-flex h-4 w-4 items-center justify-center rounded-full bg-emerald-500/15 text-emerald-500">
+                    <FiArrowUpRight className="h-2.5 w-2.5" />
+                  </span>
+                </span>
+                <span className="text-right font-mono font-semibold text-[var(--text-primary)]">
+                  ${c.cost_used_usd.toFixed(4)}
+                </span>
               </div>
+            ))}
+            {callers.length === 0 && (
+              <div className="py-6 text-center text-[var(--text-muted)]">No callers yet.</div>
             )}
           </div>
         </Card>

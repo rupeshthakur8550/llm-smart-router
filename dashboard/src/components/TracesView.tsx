@@ -126,8 +126,8 @@ export function TracesView({
       </Card>
 
       {(selected || loadingDetail) && (
-        <div className="fixed inset-0 z-50 flex justify-end bg-black/50 backdrop-blur-[2px]">
-          <div className="h-full w-full max-w-xl overflow-y-auto border-l border-[var(--border-subtle)] bg-[var(--bg-card)] p-6 shadow-2xl">
+        <div className="animate-backdrop-in fixed inset-0 z-50 flex justify-end bg-black/50 backdrop-blur-[2px]">
+          <div className="animate-drawer-in h-full w-full max-w-xl overflow-y-auto border-l border-[var(--border-subtle)] bg-[var(--bg-card)] p-6 shadow-2xl">
             <div className="flex items-center justify-between border-b border-[var(--border-subtle)] pb-4">
               <div>
                 <h3 className="text-base font-semibold text-[var(--text-primary)]">

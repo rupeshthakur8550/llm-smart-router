@@ -18,7 +18,7 @@ export function Card({
   return (
     <div
       className={cn(
-        "rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-card)] shadow-[var(--shadow-card)] transition-colors duration-200",
+        "rounded-[20px] border border-[var(--border-subtle)] bg-[var(--bg-card)] shadow-[var(--shadow-card)] transition-colors duration-200",
         className
       )}
     >
@@ -44,7 +44,7 @@ export function SpotlightCard({
       }}
       onMouseLeave={() => setPos((p) => ({ ...p, active: false }))}
       className={cn(
-        "relative overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-card)] shadow-[var(--shadow-card)] transition-all duration-200 hover:border-[var(--border-strong)]",
+        "relative overflow-hidden rounded-[20px] border border-[var(--border-subtle)] bg-[var(--bg-card)] shadow-[var(--shadow-card)] transition-all duration-200 hover:border-[var(--border-strong)]",
         className
       )}
     >

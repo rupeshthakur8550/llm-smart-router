@@ -51,32 +51,60 @@ interface NavItem {
 const NAV_GROUPS: Array<{ key: string; title: string; items: NavItem[] }> = [
   {
     key: "observability",
-    title: "OBSERVABILITY",
+    title: "TELEMETRY & ROUTING",
     items: [
-      { id: "callers", label: "All Callers", icon: <FiUsers className="h-4 w-4 shrink-0" /> },
-      { id: "traces", label: "Traces & Langfuse", icon: <FiActivity className="h-4 w-4 shrink-0" /> },
-      { id: "routing", label: "Routing Lab", icon: <FiGitBranch className="h-4 w-4 shrink-0" /> }
+      { id: "callers", label: "Users & Keys", icon: <FiUsers className="h-4 w-4 shrink-0" /> },
+      { id: "traces", label: "Request Traces", icon: <FiActivity className="h-4 w-4 shrink-0" /> },
+      { id: "routing", label: "Route Simulator", icon: <FiGitBranch className="h-4 w-4 shrink-0" /> }
     ]
   },
   {
     key: "governance",
     title: "GOVERNANCE",
     items: [
-      { id: "billing", label: "Billing & Ledger", icon: <FiDollarSign className="h-4 w-4 shrink-0" /> },
-      { id: "providers", label: "Providers", icon: <FiCpu className="h-4 w-4 shrink-0" /> },
-      { id: "security", label: "Security & Audit", icon: <FiShield className="h-4 w-4 shrink-0" /> }
+      { id: "billing", label: "Usage & Billing", icon: <FiDollarSign className="h-4 w-4 shrink-0" /> },
+      { id: "providers", label: "Models & Providers", icon: <FiCpu className="h-4 w-4 shrink-0" /> },
+      { id: "security", label: "Audit Logs", icon: <FiShield className="h-4 w-4 shrink-0" /> }
     ]
   }
 ];
 
-const ALL_LABELS: Record<TabId, string> = {
-  overview: "Dashboard",
-  callers: "All Callers",
-  traces: "Traces & Langfuse",
-  routing: "Routing Lab",
-  billing: "Billing & Ledger",
-  providers: "Providers",
-  security: "Security & Audit"
+const TAB_META: Record<TabId, { title: string; subtitle: string; section: string }> = {
+  overview: {
+    title: "Overview",
+    subtitle: "Real-time gateway throughput, routing tiers, and spend",
+    section: "Control Plane"
+  },
+  callers: {
+    title: "Users & Keys",
+    subtitle: "Click any user or virtual key to inspect call history and budgets",
+    section: "Telemetry & Routing"
+  },
+  traces: {
+    title: "Request Traces",
+    subtitle: "Execution waterfalls, routing decisions, and Langfuse spans",
+    section: "Telemetry & Routing"
+  },
+  routing: {
+    title: "Route Simulator",
+    subtitle: "Dry-run intent classification and verified model ranking",
+    section: "Telemetry & Routing"
+  },
+  billing: {
+    title: "Usage & Billing",
+    subtitle: "Budget reservations, settlements, and reconciliation",
+    section: "Governance"
+  },
+  providers: {
+    title: "Models & Providers",
+    subtitle: "Upstream connections, model verification, and catalog status",
+    section: "Governance"
+  },
+  security: {
+    title: "Audit Logs",
+    subtitle: "Immutable management-plane audit trail and policy events",
+    section: "Governance"
+  }
 };
 
 export function App() {
@@ -185,22 +213,36 @@ export function App() {
   }
 
   const themeToggleBtn = (
-    <button
-      type="button"
-      onClick={toggleTheme}
-      title={theme === "dark" ? "Switch to Cream White" : "Switch to Obsidian Dark"}
-      className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] px-3 py-1.5 text-xs font-medium text-[var(--text-secondary)] shadow-sm transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+    <div
+      role="group"
+      aria-label="Theme"
+      className="inline-flex h-8 items-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-0.5"
     >
-      {theme === "dark" ? (
-        <>
-          <FiSun className="h-3.5 w-3.5 text-amber-400" /> Cream
-        </>
-      ) : (
-        <>
-          <FiMoon className="h-3.5 w-3.5 text-sky-600" /> Dark
-        </>
-      )}
-    </button>
+      <button
+        type="button"
+        onClick={() => theme !== "cream" && toggleTheme()}
+        title="Cream White theme"
+        className={`inline-flex h-7 w-7 items-center justify-center rounded-md transition ${
+          theme === "cream"
+            ? "bg-[var(--bg-card)] text-amber-500 shadow-sm"
+            : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+        }`}
+      >
+        <FiSun className="h-3.5 w-3.5" />
+      </button>
+      <button
+        type="button"
+        onClick={() => theme !== "dark" && toggleTheme()}
+        title="Obsidian Dark theme"
+        className={`inline-flex h-7 w-7 items-center justify-center rounded-md transition ${
+          theme === "dark"
+            ? "bg-[var(--bg-card)] text-sky-400 shadow-sm"
+            : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+        }`}
+      >
+        <FiMoon className="h-3.5 w-3.5" />
+      </button>
+    </div>
   );
 
   if (!auth) {
@@ -320,7 +362,7 @@ export function App() {
               } ${sidebarCollapsed ? "justify-center px-0" : ""}`}
             >
               <FiGrid className="h-4 w-4 shrink-0" />
-              {!sidebarCollapsed && <span>Dashboard</span>}
+              {!sidebarCollapsed && <span>Overview</span>}
             </button>
 
             <div className="my-4 border-t border-[var(--border-subtle)]" />
@@ -354,13 +396,15 @@ export function App() {
                             type="button"
                             onClick={() => setTab(item.id)}
                             title={sidebarCollapsed ? item.label : undefined}
-                            className={`flex w-full items-center gap-3 rounded-xl px-3 py-2 text-sm transition ${
+                            className={`group flex w-full items-center gap-3 rounded-xl px-3 py-2 text-sm transition-all duration-150 active:scale-[0.98] ${
                               tab === item.id
                                 ? "bg-[var(--bg-card)] font-medium text-[var(--accent-primary)] shadow-sm ring-1 ring-[var(--border-subtle)]"
                                 : "text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
                             } ${sidebarCollapsed ? "justify-center px-0" : ""}`}
                           >
-                            {item.icon}
+                            <span className="transition-transform duration-200 group-hover:scale-110">
+                              {item.icon}
+                            </span>
                             {!sidebarCollapsed && <span className="truncate">{item.label}</span>}
                           </button>
                         ))}
@@ -378,7 +422,7 @@ export function App() {
                     onClick={() => toggleGroup("space")}
                     className="mb-2 flex w-full items-center justify-between px-2 text-[11px] font-semibold tracking-wider text-[var(--text-muted)] transition hover:text-[var(--text-primary)]"
                   >
-                    <span>MY SPACE</span>
+                    <span>SESSION</span>
                     {openGroups.space ? (
                       <FiChevronUp className="h-3.5 w-3.5" />
                     ) : (
@@ -390,13 +434,13 @@ export function App() {
                   <button
                     type="button"
                     onClick={handleLogout}
-                    title={sidebarCollapsed ? "Disconnect" : undefined}
+                    title={sidebarCollapsed ? "Sign Out" : undefined}
                     className={`flex w-full items-center gap-3 rounded-xl px-3 py-2 text-sm text-[var(--text-muted)] transition hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] ${
                       sidebarCollapsed ? "justify-center px-0" : ""
                     }`}
                   >
                     <FiLogOut className="h-4 w-4 shrink-0" />
-                    {!sidebarCollapsed && <span>Disconnect</span>}
+                    {!sidebarCollapsed && <span>Sign Out</span>}
                   </button>
                 )}
               </div>
@@ -406,7 +450,7 @@ export function App() {
 
         {/* Right Column: Sticky Header + Independently Scrollable Main */}
         <div className="flex flex-1 flex-col overflow-hidden">
-          <header className="flex h-16 shrink-0 flex-wrap items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--bg-card)]/80 px-6 backdrop-blur-md">
+          <header className="flex h-16 shrink-0 flex-wrap items-center justify-between gap-3 bg-transparent px-6">
             <div className="flex items-center gap-3.5">
               {sidebarCollapsed && (
                 <button
@@ -421,33 +465,50 @@ export function App() {
                   </span>
                 </button>
               )}
-              <div>
-                <h2 className="text-base font-semibold text-[var(--text-primary)]">
-                  {ALL_LABELS[tab]}
+              <div className="flex items-center gap-2.5">
+                <h2 className="text-2xl font-semibold tracking-tight text-[var(--text-primary)]">
+                  {TAB_META[tab].title}
                 </h2>
-                <p className="text-[11px] text-[var(--text-muted)]">
-                  Multi-tenant routing, Langfuse traces, and financial governance
-                </p>
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/12 px-2.5 py-0.5 text-[11px] font-medium text-emerald-600 dark:text-emerald-300">
+                  <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-500" />
+                  Live
+                </span>
               </div>
             </div>
-            <div className="flex items-center gap-2.5">
+            <div className="flex items-center gap-2">
+              {/* Segmented Time Window */}
+              <div className="inline-flex h-8 items-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-0.5 text-xs">
+                {[
+                  { hrs: 1, label: "1h" },
+                  { hrs: 24, label: "24h" },
+                  { hrs: 168, label: "7d" }
+                ].map((opt) => (
+                  <button
+                    key={opt.hrs}
+                    type="button"
+                    onClick={() => setWindowHours(opt.hrs)}
+                    className={`h-7 rounded-md px-2.5 font-mono text-[11px] font-medium transition ${
+                      windowHours === opt.hrs
+                        ? "bg-[var(--bg-card)] text-[var(--text-primary)] shadow-sm"
+                        : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+
               {themeToggleBtn}
-              <select
-                value={windowHours}
-                onChange={(e) => setWindowHours(Number(e.target.value))}
-                className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] px-3 py-1.5 text-xs font-medium text-[var(--text-secondary)] focus:outline-none"
-              >
-                <option value={1}>Last 1h</option>
-                <option value={24}>Last 24h</option>
-                <option value={168}>Last 7d</option>
-              </select>
+
               <button
+                type="button"
                 onClick={refreshAll}
                 disabled={loading}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] px-3 py-1.5 text-xs font-medium text-[var(--text-secondary)] shadow-sm transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                title="Refresh metrics"
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 text-xs font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-card)] hover:text-[var(--text-primary)] disabled:opacity-50"
               >
-                <FiRefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
-                Refresh
+                <FiRefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin text-[var(--accent-primary)]" : ""}`} />
+                <span className="hidden sm:inline">Refresh</span>
               </button>
             </div>
           </header>
@@ -462,7 +523,7 @@ export function App() {
             {loading && !overview ? (
               <DashboardSkeleton />
             ) : (
-              <>
+              <div key={tab} className="animate-view-enter">
                 {tab === "overview" && overview && (
                   <OverviewView
                     data={overview}
@@ -477,7 +538,12 @@ export function App() {
                   />
                 )}
                 {tab === "callers" && (
-                  <CallersView callers={callers} auth={auth} onRefresh={refreshAll} />
+                  <CallersView
+                    callers={callers}
+                    traces={traces}
+                    auth={auth}
+                    onRefresh={refreshAll}
+                  />
                 )}
                 {tab === "traces" && (
                   <TracesView
@@ -492,15 +558,15 @@ export function App() {
                   <ProvidersView connections={connections} models={models} />
                 )}
                 {tab === "security" && <SecurityAuditView events={auditEvents} />}
-              </>
+              </div>
             )}
           </main>
         </div>
       </div>
 
       {logoModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-[2px]">
-          <Card className="w-full max-w-2xl p-6">
+        <div className="animate-backdrop-in fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-[2px]">
+          <Card className="animate-view-enter w-full max-w-2xl p-6">
             <div className="mb-4 flex items-center justify-between border-b border-[var(--border-subtle)] pb-3">
               <div>
                 <h3 className="text-base font-semibold text-[var(--text-primary)]">
